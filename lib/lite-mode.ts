@@ -1,5 +1,5 @@
 /**
- * Returns whether Lite mode (disable all animations) is enabled for this browser.  Returns: `boolean`. · refs: none
+ * Returns whether Lite mode (disable all animations) is enabled for this browser. Returns: `boolean`. · refs: none
  * Stores and reads the browser lite-mode preference.
  * refs: none
  */
