@@ -60,7 +60,7 @@ export default function MatchupCard({ player }: { player: MatchResultPlayer }) {
     <article className="relative min-w-0 overflow-hidden rounded-lg border border-pc-border bg-pc-bg-elevated p-3 shadow-sm transition-colors hover:border-pc-accent-mid">
       <PartyBadge player={md} className="absolute right-3 top-3 z-10" />
       <div className="relative flex flex-col items-center text-center">
-        <img src={getChampionIconSafe(champion)} alt={champion || t("generated.matches.champion")} className="h-14 w-14 rounded-full border-2 border-pc-border object-cover" onError={(event) => { event.currentTarget.src = "/images/champions/Champion_Generic_Icon.avif"; }} />
+        <img src={getChampionIconSafe(champion, md.champion_id)} alt={champion || t("generated.matches.champion")} className="h-14 w-14 rounded-full border-2 border-pc-border object-cover" onError={(event) => { event.currentTarget.onerror = null; event.currentTarget.src = "/images/champions/Champion_Generic_Icon.avif"; }} />
         <div className="mt-2 flex w-full items-center justify-center gap-1 text-sm font-bold">
           <MatchPlayerLink player={md} className="min-w-0 truncate text-pc-text hover:text-pc-accent" />
           {profile?.level != null && <span className="shrink-0 text-pc-text-muted">{t("generated.matches.lv")}{" "}{formatNumber(profile.level)}</span>}

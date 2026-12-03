@@ -22,7 +22,7 @@
  */
 "use client";
 
-import { formatApiErrorMessage } from "@/lib/api-errors";
+import { formatApiErrorMessage, isPermanentArchiveError } from "@/lib/api-errors";
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import {
@@ -51,6 +51,7 @@ import { useLocalization } from "@/lib/localization-context";
 import ContextBackLink from "@/components/context-back-link";
 import { useAuth } from "@/lib/auth-context";
 import { matchDetailSections } from "@/lib/match-access";
+import { isPartialMatch, matchResultCacheKey } from "@/lib/old-history";
 
 import {
   fetchPlayerModerationBatch,
@@ -189,7 +190,7 @@ function storedProfileForMatch(player: MatchPlayerDetail): PlayerProfileData | n
  * refs: none
  * I/O types: `{ initialMatch = null }: { initialMatch?: MatchDetailWithBans | null } -> JSX.Element | null`.
  */
-export default function MatchDetailPage({ initialMatch = null }: { initialMatch?: MatchDetailWithBans | null }) {
+export default function MatchDetailPage({ initialMatch = null, initialOlder = false }: { initialMatch?: MatchDetailWithBans | null; initialOlder?: boolean }) {
   const { t } = useLocalization();
   const { user, isLoading: authLoading } = useAuth();
   const params = useParams();
@@ -200,8 +201,9 @@ export default function MatchDetailPage({ initialMatch = null }: { initialMatch?
   const [snapshots, setSnapshots] = useState<RatingSnapshot[]>(() => embeddedSnapshots(initialMatch));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [retryableError, setRetryableError] = useState(true);
   const [reloadKey, setReloadKey] = useState(0);
-  const [olderMatch, setOlderMatch] = useState(false);
+  const [olderMatch, setOlderMatch] = useState(initialOlder);
   const archiveRequest = useRef<AbortController | null>(null);
   const accessScope = user?.linkedPlayerId != null ? "verified" : user ? "account" : "guest";
 
@@ -212,6 +214,7 @@ export default function MatchDetailPage({ initialMatch = null }: { initialMatch?
     setOlderMatch(true);
     setLoading(true);
     setError(null);
+    setRetryableError(true);
     setMatch(null);
     try {
       const detail = await fetchArchivedMatchDetail(Number(matchId), controller.signal);
@@ -223,7 +226,10 @@ export default function MatchDetailPage({ initialMatch = null }: { initialMatch?
       setFact(embeddedFact(detail));
       setSnapshots(embeddedSnapshots(detail));
     } catch (cause) {
-      if (!controller.signal.aborted) setError(formatApiErrorMessage(cause, t, t("generated.matches.matchDetailsUnavailable")));
+      if (!controller.signal.aborted) {
+        setRetryableError(!isPermanentArchiveError(cause));
+        setError(formatApiErrorMessage(cause, t, t("generated.matches.matchDetailsUnavailable")));
+      }
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
@@ -232,7 +238,7 @@ export default function MatchDetailPage({ initialMatch = null }: { initialMatch?
   useEffect(() => {
     let cancelled = false;
     archiveRequest.current?.abort();
-    setOlderMatch(false);
+    setOlderMatch(initialOlder);
 
     const numericMatchId = parseInt(matchId, 10);
     async function load() {
@@ -252,7 +258,7 @@ export default function MatchDetailPage({ initialMatch = null }: { initialMatch?
       setLoading(true);
       setError(null);
       // v11 invalidates cached rows from the pre-complete-payload fanout path.
-      const cacheKey = `paladinscat:match-result:v13-recent:${accessScope}:${numericMatchId}`;
+      const cacheKey = matchResultCacheKey(accessScope, numericMatchId, initialOlder);
       try {
         const cached = reloadKey === 0 ? readBrowserResult<CachedMatchResult>(cacheKey) : null;
         if (cached) {
@@ -269,10 +275,10 @@ export default function MatchDetailPage({ initialMatch = null }: { initialMatch?
 
         // One Rust request supplies the complete render payload. Do not add
         // request-time /matches/fact or /ratings/snapshots fanout here.
-        const detailResult = await fetchMatchDetail(numericMatchId);
+        const detailResult = await fetchMatchDetail(numericMatchId, { older: initialOlder });
         if (cancelled) return;
         if (!detailResult) {
-          setError(t("generated.matches.matchDetailsUnavailable"));
+          setError(initialOlder ? t("history.noOlderMatches") : t("generated.matches.matchDetailsUnavailable"));
           return;
         }
         const currentMatch = await withCurrentStoredModeration(detailResult).catch(() => detailResult);
@@ -290,7 +296,10 @@ export default function MatchDetailPage({ initialMatch = null }: { initialMatch?
         }, MATCH_RESULT_CACHE_TTL_MS);
 
       } catch (err: unknown) {
-        if (!cancelled) setError(formatApiErrorMessage(err, t, t("generated.app.matches.[id].page.failedtoloadmatch")));
+        if (!cancelled) {
+          setRetryableError(!isPermanentArchiveError(err));
+          setError(formatApiErrorMessage(err, t, t("generated.app.matches.[id].page.failedtoloadmatch")));
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -298,7 +307,7 @@ export default function MatchDetailPage({ initialMatch = null }: { initialMatch?
 
     load();
     return () => { cancelled = true; archiveRequest.current?.abort(); };
-  }, [accessScope, authLoading, initialMatch, matchId, reloadKey, t]);
+  }, [accessScope, authLoading, initialMatch, initialOlder, matchId, reloadKey, t]);
 
   useEffect(() => {
     if (loading || !match) return;
@@ -381,8 +390,8 @@ export default function MatchDetailPage({ initialMatch = null }: { initialMatch?
   if (error) {
     return (
       <div className="space-y-4">
-        <ErrorState title={t("generated.matches.matchDetailsUnavailable")} message={error} onRetry={() => olderMatch ? void loadOlderMatch() : setReloadKey((key) => key + 1)} />
-        <button type="button" className="pc-btn-secondary" onClick={() => void loadOlderMatch()}>{t("history.loadOlderMatch")}</button>
+        <ErrorState title={t("generated.matches.matchDetailsUnavailable")} message={error} onRetry={retryableError ? () => olderMatch ? void loadOlderMatch() : setReloadKey((key) => key + 1) : undefined} />
+        {!olderMatch && <button type="button" className="pc-btn-secondary" onClick={() => void loadOlderMatch()}>{t("history.loadOlderMatch")}</button>}
         <ContextBackLink
           fallbackHref="/matches"
           label={t("generated.matches.backToMatches")}
@@ -399,6 +408,10 @@ export default function MatchDetailPage({ initialMatch = null }: { initialMatch?
 
   return (
     <div className="max-w-7xl mx-auto py-8 space-y-6">
+      {isPartialMatch(match) && <div role="status" className="pc-card p-4 text-sm text-pc-text-secondary">
+        {t("history.partialRoster", { count: match.players.length })}
+        {!olderMatch && <button type="button" className="pc-btn-secondary ml-3" onClick={() => void loadOlderMatch()}>{t("history.loadOlderMatch")}</button>}
+      </div>}
       <BrowserScoreboard
         match={match.match}
         queueLabel={queueLabel}

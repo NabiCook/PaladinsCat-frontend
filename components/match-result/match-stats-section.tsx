@@ -7,7 +7,7 @@
 
 import Link from "next/link";
 import type { MatchPlayerDetail, MatchFactPlayer } from "@/lib/api-client";
-import { getChampionIconSafe } from "@/lib/champion-icons";
+import { fallbackChampionIcon, getChampionIconSafe } from "@/lib/champion-icons";
 import { championSlug } from "@/lib/utils";
 import { computeDamageStats } from "./format";
 import { MatchPlayerLink, matchPlayerKey } from "./player-identity";
@@ -56,7 +56,7 @@ function PlayerRow({
   const activityLabelKey = ecpmActivityLabelKey(player.egpm);
   const activityLabel = activityLabelKey ? t(activityLabelKey) : "—";
 
-  const icon = getChampionIconSafe(player.champion_name) || "/images/champions/Champion_Generic_Icon.avif";
+  const icon = getChampionIconSafe(player.champion_name, player.champion_id);
 
   return (
     <tr
@@ -69,6 +69,7 @@ function PlayerRow({
         <div className="flex min-w-0 items-center gap-2">
           <img
             src={icon}
+            onError={fallbackChampionIcon}
             alt={player.champion_name || t("generated.matches.champion")}
             className="h-8 w-8 rounded shrink-0 border border-pc-border object-cover"
           />
@@ -183,7 +184,7 @@ function MobilePlayerCard({ player, wins }: { player: MatchPlayerDetail; wins: b
 
   return <article className={`border-b border-pc-border/60 p-3 last:border-b-0 ${wins ? "bg-emerald-400/[0.035]" : ""}`}>
     <div className="flex min-w-0 items-center gap-3">
-      <img src={getChampionIconSafe(player.champion_name)} alt="" className="h-11 w-11 shrink-0 rounded-xl border border-pc-border object-cover" />
+      <img src={getChampionIconSafe(player.champion_name, player.champion_id)} alt="" className="h-11 w-11 shrink-0 rounded-xl border border-pc-border object-cover" onError={fallbackChampionIcon} />
       <div className="min-w-0 flex-1">
         <MatchPlayerLink player={player} className="block truncate text-sm font-semibold text-pc-text hover:text-pc-accent" />
         {player.champion_name ? <Link href={`/champions/${championSlug(player.champion_name)}`} className="block truncate text-xs text-pc-text-secondary hover:text-pc-accent">{champion}</Link> : <span className="text-xs text-pc-text-secondary">{champion}</span>}

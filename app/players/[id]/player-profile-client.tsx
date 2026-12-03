@@ -13,7 +13,8 @@ import PlatformIcon from "@/components/platform-icon";
 import CardIcon from "@/components/card-icon";
 import { useRouter } from "next/navigation";
 import { PlayersBackLink } from "@/components/ui/players-page-header";
-import { getChampionIconSafe } from "@/lib/champion-icons";
+import { fallbackChampionIcon, getChampionIconSafe } from "@/lib/champion-icons";
+import { matchHistoryHref } from "@/lib/old-history";
 import { clearPlayerTag, fetchPlayerMatches, fetchArchivedPlayerMatches, fetchPlayerEvidence, type ClearablePlayerTag, type MatchRecord, type ReportType, type ExploiterEvidenceDetail } from "@/lib/api-client";
 import PlayerMatchTags from "@/components/player-match-tags";
 import { getTierColor, resolveEffectiveTier, getRankIconPath } from "@/lib/tier-utils";
@@ -1107,8 +1108,8 @@ export default function PlayerProfileClient({
               ) : (
                 <>
                 <div className="space-y-2 lg:hidden">
-                  {matches.map((match) => <Link key={match.matchId} href={`/matches/${match.matchId}`} className="pc-mobile-panel flex min-w-0 items-center gap-3 p-3">
-                    <img src={getChampionIconSafe(match.championName)} alt="" className="h-10 w-10 shrink-0 rounded-lg object-contain" />
+                  {matches.map((match) => <Link key={match.matchId} href={matchHistoryHref(match.matchId, olderHistory)} className="pc-mobile-panel flex min-w-0 items-center gap-3 p-3">
+                    <img src={getChampionIconSafe(match.championName, match.championId)} alt="" className="h-10 w-10 shrink-0 rounded-lg object-contain" onError={fallbackChampionIcon} />
                     <div className="min-w-0 flex-1"><div className="mb-1 flex flex-wrap items-center gap-1.5"><span className="font-mono text-xs text-pc-accent">#{match.matchId}</span><PlayerMatchTags tags={match.performanceTags} /></div><div className="flex min-w-0 items-center gap-2"><span className="truncate text-sm font-semibold text-pc-text">{match.championName || t("generated.matches.unknown")}</span><span className={`shrink-0 text-xs font-bold ${match.isWinner ? "text-emerald-400" : "text-rose-400"}`}>{match.isWinner ? t("generated.players.win") : t("generated.players.loss")}</span></div><div className="truncate text-xs text-pc-text-muted">{match.queueId === 486 ? t("generated.players.ranked") : t("generated.players.casual")} · {displayMatchMap(match.mapGame, match.queueId)}</div><div className="mt-1 text-xs text-pc-text-muted">{formatDateTime(match.entryDatetime)}</div></div>
                     <div className="shrink-0 text-right"><div className="font-mono text-sm font-bold text-pc-text">{match.kills}/{match.deaths}/{match.assists}</div><div className="text-xs uppercase text-pc-text-muted">{formatKda(match.kills, match.deaths, match.assists)} {t("generated.players.kda")}</div><div className="mt-1 font-mono text-xs text-pc-text-secondary">{formatMatchDuration(match.duration)}</div></div>
                   </Link>)}
@@ -1136,14 +1137,14 @@ export default function PlayerProfileClient({
                         return (
                           <tr key={m.matchId} className="border-b border-pc-border/30 hover:bg-pc-bg-secondary/50 transition-colors">
                             <td className="px-3 py-1.5">
-                              <Link href={`/matches/${m.matchId}`} className="text-pc-accent hover:text-pc-accent-secondary text-xs font-mono">
+                              <Link href={matchHistoryHref(m.matchId, olderHistory)} className="text-pc-accent hover:text-pc-accent-secondary text-xs font-mono">
                                 #{m.matchId}
                               </Link>
                             </td>
                             <td className="px-3 py-1.5"><PlayerMatchTags tags={m.performanceTags} /></td>
                             <td className="px-3 py-1.5">
                               <div className="flex items-center gap-1.5">
-                                <img src={getChampionIconSafe(m.championName)} alt={m.championName || ""} className="w-5 h-5 rounded object-contain" />
+                                <img src={getChampionIconSafe(m.championName, m.championId)} alt={m.championName || ""} className="w-5 h-5 rounded object-contain" onError={fallbackChampionIcon} />
                                 <span className="text-xs text-pc-text">{m.championName || t("generated.matches.unknown")}</span>
                               </div>
                             </td>

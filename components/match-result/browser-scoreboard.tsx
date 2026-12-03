@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import type { MatchBan, MatchData, MatchPlayerDetail } from "@/lib/api-client";
-import { getChampionIconSafe } from "@/lib/champion-icons";
+import { fallbackChampionIcon, getChampionIconSafe } from "@/lib/champion-icons";
 import { championSlug } from "@/lib/utils";
 import { matchMapImageSources } from "@/lib/map-images";
 import { getRankIconPath, resolveEffectiveTier, TIER_NAMES } from "@/lib/tier-utils";
@@ -115,9 +115,9 @@ function TeamRows({ team }: { team: MatchResultPlayer[] }) {
         <div className="champion-wrap">
           {championHref ? (
             <Link href={championHref} aria-label={t("generated.matches.value1ChampionPage", { value1: player.champion_name })} title={player.champion_name}>
-              <img className="champion-icon" src={getChampionIconSafe(player.champion_name)} alt={player.champion_name} />
+              <img className="champion-icon" src={getChampionIconSafe(player.champion_name, player.champion_id)} alt={player.champion_name} onError={fallbackChampionIcon} />
             </Link>
-          ) : <img className="champion-icon" src={getChampionIconSafe(player.champion_name)} alt={player.champion_name} />}
+          ) : <img className="champion-icon" src={getChampionIconSafe(player.champion_name, player.champion_id)} alt={player.champion_name || ""} onError={fallbackChampionIcon} />}
           {party != null && <span className="party-badge" title={t("generated.matches.partyValue1", { value1: party })}>{party}</span>}
         </div>
         <div className="rank"><img src={getRankIconPath(tier.tier, tier.rank)} alt={tier.effective.displayName} title={tier.effective.displayName} /></div>

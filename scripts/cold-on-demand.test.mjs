@@ -19,7 +19,7 @@ class Element {
 function environment(extra = {}) {
   const document = new EventTarget();
   document.createElement = tag => new Element(tag);
-  const context = vm.createContext({ window: {}, document, AbortController, AbortSignal, URLSearchParams, URL, Event, console, setTimeout, ...extra });
+  const context = vm.createContext({ window: {}, document, location: { origin: 'https://paladinscat.test', href: 'https://paladinscat.test/' }, AbortController, AbortSignal, URLSearchParams, URL, Event, console, setTimeout, ...extra });
   vm.runInContext(source('public/app/discovery-archive.js'), context);
   return context;
 }
@@ -93,15 +93,18 @@ test('actual chart handler plots recent data and loads/paginates older data only
   controls.children[2].click(); await flush(); assert.equal(calls[2], '/archive/players/42/charts?limit=50&offset=50');
 });
 
-test('actual missing-match view never falls back automatically; older button mounts returned detail', async () => {
-  const context = environment(), calls = [], mounted = [], host = n('main'), path = '/matches/1111111111', tokens = new WeakMap();
-  Object.assign(context, { A: { createPage: () => host, open() {}, currentPath: () => path, request: async url => { calls.push(url); return { matches: url.startsWith('/archive') ? [{ match: { match_id: 1111111111 }, players: [] }] : [] }; }, getUser: async () => null, setText: (element, text) => { element.textContent = text; } }, el: n, message: (key, fallback) => fallback, heading() {}, loadScoreboard: async () => {}, begin: output => { const value = (tokens.get(output) || 0) + 1; tokens.set(output, value); return value; }, latest: (output, token) => tokens.get(output) === token, state: (output, text) => output.replaceChildren(n('p', '', text)) });
+test('actual missing-match view never falls back automatically; older control navigates to the archive source', async () => {
+  const context = environment(), calls = [], mounted = [], host = n('main'), route = { path: '/matches/1111111111' }, tokens = new WeakMap();
+  Object.assign(context, { A: { createPage: () => host, open() {}, currentPath: () => route.path, navigate: path => { route.path = path; }, request: async url => { calls.push(url); return { matches: url.startsWith('/archive') ? [{ match: { match_id: 1111111111 }, players: [] }] : [] }; }, getUser: async () => null, setText: (element, text) => { element.textContent = text; } }, el: n, message: (key, fallback) => fallback, heading() {}, loadScoreboard: async () => {}, begin: output => { const value = (tokens.get(output) || 0) + 1; tokens.set(output, value); return value; }, latest: (output, token) => tokens.get(output) === token, state: (output, text) => output.replaceChildren(n('p', '', text)) });
   context.window.DiscoveryMatchFeatures = { prepare: async raw => raw.matches[0], access: () => ({ loadouts: false, fullDetails: false }) };
   context.window.DiscoveryScoreboard = { destroy() {}, withCurrentStoredModeration: async value => value, mount: (target, value) => mounted.push(value) };
   const render = callback(context, 'public/app/discovery-browse.js', '  async function matchDetail(', "  A.registerRoute('/matches'", 'matchDetail');
-  await render(path, ['', '1111111111']); await flush();
+  await render(route.path, ['', '1111111111']); await flush();
   assert.deepEqual(calls, ['/matches/1111111111']); assert.equal(mounted.length, 0);
   host.children[0].children[1].click(); await flush();
+  assert.equal(route.path, '/matches/1111111111?source=archive', 'older control keeps the archive source in the route');
+  assert.deepEqual(calls, ['/matches/1111111111']);
+  await render(route.path, ['', '1111111111']); await flush();
   assert.deepEqual(calls, ['/matches/1111111111', '/archive/matches/1111111111']); assert.equal(mounted[0].match.match_id, 1111111111);
 });
 

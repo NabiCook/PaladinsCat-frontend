@@ -318,5 +318,9 @@
   "history.loadOlderMatch": "Load older match",
   "history.searchOlderMatch": "Search older match",
   "history.noOlderMatches": "No older matches found.",
+  "history.archiveUnverified": "Archived match data may be incomplete or unverified; its statistics may not be eligible for aggregation.",
+  "history.archiveIncomplete": "Stored match data is incomplete: the player roster is missing.",
+  "history.archiveInvalid": "Stored match data failed validation and cannot be displayed.",
+  "history.partialRoster": "This roster has {count} players and may be incomplete.",
   "history.noOlderData": "No older data found."
 }

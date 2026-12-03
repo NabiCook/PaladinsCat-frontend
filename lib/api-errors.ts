@@ -12,6 +12,8 @@ export const API_ERROR_KEYS = {
   unexpectedFetchFailure: "generated.api.unexpectedFetchFailure",
   notAuthenticated: "generated.api.notAuthenticated",
   authenticationRequired: "generated.api.authenticationRequired",
+  archiveIncomplete: "history.archiveIncomplete",
+  archiveInvalid: "history.archiveInvalid",
 } as const;
 
 /** Union of the known API error keys (the keys of API_ERROR_KEYS).
@@ -72,6 +74,15 @@ export class ApiRequestError extends Error {
   }
 }
 
+/** Identify stored archive defects that a retry cannot repair.
+ * I/O: in (error: unknown) -> out boolean.
+ * refs: GET /archive/matches/{id} · lib/old-history.ts
+ */
+export function isPermanentArchiveError(error: unknown): boolean {
+  return error instanceof ApiRequestError
+    && (error.code === "COLD_ARCHIVE_INCOMPLETE" || error.code === "COLD_ARCHIVE_INVALID");
+}
+
 /** Translate API keys and add safe status, cause, code, and route details.
  *
  * I/O: in (error: unknown, translate: (key: ApiErrorKey) => string, fallback?: string) -> out string
@@ -83,7 +94,11 @@ export function formatApiErrorMessage(
   translate: (key: ApiErrorKey) => string,
   fallback?: string,
 ): string {
-  const rawMessage = typeof error === "string" ? error : error instanceof Error ? error.message : "";
+  const archiveKey = error instanceof ApiRequestError
+    ? error.code === "COLD_ARCHIVE_INCOMPLETE" ? API_ERROR_KEYS.archiveIncomplete
+      : error.code === "COLD_ARCHIVE_INVALID" ? API_ERROR_KEYS.archiveInvalid : undefined
+    : undefined;
+  const rawMessage = archiveKey ?? (typeof error === "string" ? error : error instanceof Error ? error.message : "");
   const looksLikeMessageKey = /^[A-Za-z][A-Za-z0-9_.\[\]-]*\.[A-Za-z0-9_.\[\]-]+$/.test(rawMessage);
   const localizedMessage = looksLikeMessageKey
     ? translate(rawMessage as ApiErrorKey) as unknown

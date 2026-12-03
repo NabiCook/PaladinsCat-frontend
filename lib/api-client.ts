@@ -105,6 +105,7 @@ export interface CounterStats {
 export interface MatchRecord {
   matchId: string;
   championName: string;
+  championId?: number | null;
   isWinner: boolean;
   kills: number;
   deaths: number;
@@ -4631,7 +4632,8 @@ export async function fetchPlayerMatches(id: string, params?: { limit?: string; 
   }
   const raw = await fetchJson<Array<{
     match_id: string;
-    champion_name: string;
+    champion_name: string | null;
+    champion_id?: number | string | null;
     win_status: string;
     kills: number;
     deaths: number;
@@ -4655,7 +4657,8 @@ export async function fetchPlayerMatches(id: string, params?: { limit?: string; 
 
   return uniqueMatches.map((m) => ({
     matchId: m.match_id,
-    championName: m.champion_name,
+    championName: m.champion_name ?? '',
+    championId: m.champion_id == null ? null : Number(m.champion_id),
     isWinner: ['winner', 'win'].includes(String(m.win_status ?? '').toLowerCase()),
     kills: Number(m.kills ?? 0),
     deaths: Number(m.deaths ?? 0),

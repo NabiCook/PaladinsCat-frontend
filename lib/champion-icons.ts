@@ -7,6 +7,8 @@
 // Pattern: /images/champions/Champion {Name} Icon.avif
 // Generic fallback for champions without icons
 
+import { STATIC_CHAMPIONS } from "./static-champions.ts";
+
 const GENERIC_ICON = "/images/champions/Champion_Generic_Icon.avif";
 
 /**
@@ -44,6 +46,12 @@ export function getGenericChampionIcon(): string {
   return GENERIC_ICON;
 }
 
+/** Replace a broken portrait once without looping if the fallback is missing. */
+export function fallbackChampionIcon(event: { currentTarget: HTMLImageElement }): void {
+  event.currentTarget.onerror = null;
+  event.currentTarget.src = GENERIC_ICON;
+}
+
 /**
  * Get the icon path for a champion, automatically falling back to generic.
  * All 59 real Paladins champions have icon files. This always returns the correct path.
@@ -53,9 +61,11 @@ export function getGenericChampionIcon(): string {
  * refs: none
  * I/O types: `name: string | null | undefined -> string`.
  */
-export function getChampionIconSafe(name: string | null | undefined): string {
-  if (!name) return GENERIC_ICON;
-  const trimmed = name.trim();
+export function getChampionIconSafe(name: string | null | undefined, id?: number | null): string {
+  const champion = STATIC_CHAMPIONS.find((entry) => entry.id === id)
+    ?? STATIC_CHAMPIONS.find((entry) => normalizeChampionName(entry.name) === normalizeChampionName(name ?? ""));
+  if (!champion) return GENERIC_ICON;
+  const trimmed = champion.name;
   const normalized = normalizeChampionName(trimmed);
 
   // Check for special icon naming

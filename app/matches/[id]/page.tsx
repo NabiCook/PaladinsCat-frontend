@@ -7,6 +7,7 @@ import { notFound } from "next/navigation";
 import { headers } from "next/headers";
 import { deriveMissingMatchCreditRates, type MatchDetailWithBans } from "@/lib/api-client";
 import { fetchServerJson } from "@/lib/server-api";
+import { matchDetailPath } from "@/lib/old-history";
 import MatchDetailClient from "./match-detail-client";
 
 type MatchResponse = {
@@ -36,10 +37,13 @@ export const dynamic = "force-dynamic";
  */
 export default async function MatchDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ source?: string | string[] }>;
 }) {
   const { id } = await params;
+  const older = (await searchParams).source === "archive";
   const matchId = Number.parseInt(id, 10);
   if (!Number.isSafeInteger(matchId) || matchId <= 0) notFound();
 
@@ -51,7 +55,7 @@ export default async function MatchDetailPage({
       const value = incoming.get(name);
       if (value) forwarded.set(name, value);
     }
-    const raw = await fetchServerJson<MatchResponse>(`/matches/${matchId}?skipRecovery=true`, {
+    const raw = await fetchServerJson<MatchResponse>(`${matchDetailPath(matchId, older)}${older ? "" : "?skipRecovery=true"}`, {
       cache: "no-store",
       timeoutMs: 5_000,
       headers: forwarded,
@@ -73,5 +77,5 @@ export default async function MatchDetailPage({
     console.error(`[matches/${matchId}] server detail fetch failed`, error);
   }
 
-  return <MatchDetailClient initialMatch={initialMatch} />;
+  return <MatchDetailClient initialMatch={initialMatch} initialOlder={older} />;
 }
