@@ -25,12 +25,13 @@
     try { window.dispatchEvent(new Event(SYNC_EVENT)); } finally { publishing = false; }
     try { localStorage.setItem(SYNC_KEY, String(Date.now())); } catch {}
   }
-  function notifications(raw) {
+  function notifications(raw, account) {
     const rows = Array.isArray(raw) ? raw : raw?.data;
     if (!Array.isArray(rows)) throw Error('Invalid notification response');
     return rows.map(row => {
+      // Account feeds use negative IDs for personal events and positive IDs for site announcements.
       const id = Number(row?.id);
-      if (!Number.isSafeInteger(id) || id <= 0 || typeof row.message !== 'string') throw Error('Invalid notification identity');
+      if (!Number.isSafeInteger(id) || id === 0 || (!account && id < 0) || typeof row.message !== 'string') throw Error('Invalid notification identity');
       return { id, message: row.message, timestamp: row.timestamp || '', importance: Number(row.importance || 0), readAt: row.read_at ?? row.readAt ?? null, preview: row.preview ?? null, href: row.href ?? null };
     });
   }
@@ -57,7 +58,9 @@
     const status = node('p', 'notification-popover-status', s.userId ? unread ? t('notifications.unread', '{count} unread', { count }) : t('notifications.caughtUp', "You're all caught up") : t('notifications.latestUpdates', 'Latest PaladinsCat updates'));
     status.setAttribute('role', 'status');
     const header = node('header', 'notification-popover-header'), title = node('div');
-    title.append(s.heading, status); header.append(title);
+    title.append(s.heading);
+    if (!s.error && (!s.loading || s.rows.length)) title.append(status);
+    header.append(title);
     if (s.userId && unread) { const all = button(t('notifications.markAllRead', 'Mark all read'), () => void mutate(s, '/auth/account/site-notifications/read-all', () => { const now = new Date().toISOString(); s.rows = s.rows.map(row => ({ ...row, readAt: now })); })); all.className = 'notification-popover-text-action'; all.disabled = s.pending; header.append(all); }
     const list = node('div', 'notification-popover-list');
     s.body.replaceChildren(header, list);
@@ -100,7 +103,7 @@
       const data = await App.request((userId ? '/auth/account/site-notifications' : '/notifications') + '?limit=8', { signal: s.controller.signal });
       if (!active(s) || version !== s.version) return;
       const hidden = guestDismissed(); for (const id of s.volatileDismissed) hidden.add(id);
-      s.rows = notifications(data).filter(row => userId || !hidden.has(String(row.id)));
+      s.rows = notifications(data, Boolean(userId)).filter(row => userId || !hidden.has(String(row.id)));
     } catch (error) { if (active(s) && version === s.version && !s.controller.signal.aborted) s.error = error; }
     finally { if (active(s) && version === s.version) { s.loading = false; draw(s); } }
   }
