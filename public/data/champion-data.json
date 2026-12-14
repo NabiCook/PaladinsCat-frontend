@@ -7728,7 +7728,7 @@
       {
         "name": "Dense Woods",
         "description": "Increase the duration of your Magic Marks by {0.8|0.8}s.",
-        "category": "Familiar Spray",
+        "category": "Spit",
         "iconUrl": "/images/cards/Card_Dense_Woods.avif",
         "cooldown": null,
         "values": null,
@@ -7755,7 +7755,7 @@
       {
         "name": "Greater Good",
         "description": "When an ally receives max Magic Marks, they gain a {20|20} Health Shield while marked.",
-        "category": "Familiar Spray",
+        "category": "Spit",
         "iconUrl": "/images/cards/Card_Greater_Good.avif",
         "cooldown": null,
         "values": null,
@@ -7773,7 +7773,7 @@
       {
         "name": "Morning Breath",
         "description": "Sparkle costs {20|20}% less Ammo when hitting an enemy.",
-        "category": "Familiar Spray",
+        "category": "Spit",
         "iconUrl": "/images/cards/Card_Morning_Breath.avif",
         "cooldown": null,
         "values": null,
@@ -7782,7 +7782,7 @@
       {
         "name": "Nature's Blessing",
         "description": "Allies gain {5|5}% Movement Speed for 3s after being healed by Sparkle.",
-        "category": "Familiar Spray",
+        "category": "Spit",
         "iconUrl": "/images/cards/Card_Nature_s_Blessing.avif",
         "cooldown": null,
         "values": null,
