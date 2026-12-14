@@ -12,6 +12,174 @@
     (older ? '/archive' : '') + '/players/' + id(value) + '/charts?' + page(limit, offset);
   const match = (value, older = false) => (older ? '/archive' : '') + '/matches/' + id(value);
   const searchMatch = value => '/archive/search/matches/' + id(value);
+  // Source-aware outage fallback endpoints. The server owns the source choice;
+  // these literals only pin the confirmed-outage MCTS requests and their marks.
+  const mctsPlayer = value => '/players/' + id(value) + '?source=mcts';
+  const mctsPlayerMatches = (value, limit = 25, offset = 0) =>
+    '/players/' + id(value) + '/matches?source=mcts&' + page(limit, offset);
+  const mctsMatch = value => '/matches/' + id(value) + '?source=mcts';
+  const marked = value => Boolean(value) && value.source === 'mcts'
+    && value.stats_eligible === false && value.authoritative === false;
+  const publicDecimal = value => /^[1-9]\d*$/.test(String(value ?? ''));
+  /** Validate the outage profile envelope: marked provisional source, public id
+   *  ownership and a real player name (nameless profiles are rejected). */
+  function mctsProfile(raw, playerId) {
+    if (!marked(raw)) throw new Error('MCTS profile failed source validation');
+    if (raw.provisional !== true) throw new Error('MCTS profile is not provisional');
+    const player = raw.player;
+    if (!player || !publicDecimal(player.id) || String(player.id) !== String(playerId)) {
+      throw new Error('MCTS profile identity mismatch');
+    }
+    const name = typeof player.name === 'string' && player.name.trim() ? player.name.trim() : null;
+    if (!name) throw new Error('MCTS profile has no player name');
+    const level = player.level != null && Number.isFinite(Number(player.level)) && Number(player.level) >= 0
+      ? Number(player.level) : null;
+    const avatar = typeof player.avatar === 'string' && player.avatar.trim() ? player.avatar.trim() : null;
+    return { id: String(player.id), name, level, avatar };
+  }
+  /** The wrapper history column allowlist (backend validate_history_rows):
+   *  any key outside this set is a suspect extra field and is rejected. */
+  const HISTORY_ROW_COLUMNS = new Set([
+    'source', 'authoritative', 'stats_eligible', 'player_id', 'match_id',
+    'entry_datetime', 'queue_id', 'duration_seconds', 'champion_id',
+    'champion_name', 'task_force', 'win_status', 'dodged', 'kills', 'deaths',
+    'assists', 'damage_done', 'healing', 'gold_earned',
+  ]);
+  const nonNegativeInteger = value => Number.isSafeInteger(value) && value >= 0;
+  /** Structural JSON equality that ignores object key order (the backend
+   *  compares serialized values, where key order carries no meaning). */
+  function sameStructure(a, b) {
+    if (a === b) return true;
+    if (Array.isArray(a) || Array.isArray(b)) {
+      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+      return a.every((value, index) => sameStructure(value, b[index]));
+    }
+    if (a && b && typeof a === 'object' && typeof b === 'object') {
+      const keys = Object.keys(a);
+      if (keys.length !== Object.keys(b).length) return false;
+      return keys.every(key => Object.prototype.hasOwnProperty.call(b, key) && sameStructure(a[key], b[key]));
+    }
+    return false;
+  }
+  /** The provider payload never carries an access grant or a conflicting
+   *  source / stats-eligibility / authority marker at any depth; only the
+   *  trusted outer response (depth 0) may carry the access grant. */
+  function scanProviderMarks(value, depth) {
+    if (Array.isArray(value)) { for (const entry of value) scanProviderMarks(entry, depth + 1); return; }
+    if (!value || typeof value !== 'object') return;
+    if (depth >= 1) {
+      if (Object.prototype.hasOwnProperty.call(value, 'access')) throw new Error('MCTS match nested access grant rejected');
+      if ('source' in value && value.source !== 'mcts') throw new Error('MCTS match nested source conflict');
+      if ('stats_eligible' in value && value.stats_eligible !== false) throw new Error('MCTS match nested authority conflict');
+      if ('authoritative' in value && value.authoritative !== false) throw new Error('MCTS match nested authority conflict');
+    }
+    for (const key of Object.keys(value)) scanProviderMarks(value[key], depth + 1);
+  }
+  /** Validate the outage history payload against the backend history-row
+   *  contract: a BARE marked array only (the contract has no data/items
+   *  envelope), allowlisted columns only, every entry owned and identified by
+   *  a unique positive match id, a non-empty entry time, a numeric queue id
+   *  and a boolean dodged flag. Wrapper nulls stay null and are never
+   *  zero-filled; win status is Winner, Loser or null. */
+  function mctsHistory(raw, playerId) {
+    if (!Array.isArray(raw)) throw new Error('Invalid MCTS history response');
+    const entries = raw;
+    const seen = new Set();
+    for (const item of entries) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('Invalid MCTS history response');
+      for (const key of Object.keys(item)) if (!HISTORY_ROW_COLUMNS.has(key)) throw new Error('MCTS history entry has an unexpected column');
+      if (!marked(item)) throw new Error('MCTS history entry failed source validation');
+      if (!publicDecimal(item.player_id) || String(item.player_id) !== String(playerId)) {
+        throw new Error('MCTS history ownership mismatch');
+      }
+      if (!publicDecimal(item.match_id)) throw new Error('MCTS history match identity missing');
+      if (seen.has(String(item.match_id))) throw new Error('MCTS history match identity duplicate');
+      seen.add(String(item.match_id));
+      if (typeof item.entry_datetime !== 'string' || !item.entry_datetime.trim()) throw new Error('MCTS history entry time missing');
+      if (!nonNegativeInteger(item.queue_id)) throw new Error('MCTS history queue invalid');
+      if (typeof item.dodged !== 'boolean') throw new Error('MCTS history dodged flag missing');
+      for (const field of ['duration_seconds', 'champion_id', 'kills', 'deaths', 'assists', 'damage_done', 'healing', 'gold_earned']) {
+        if (item[field] != null && !nonNegativeInteger(item[field])) throw new Error('MCTS history stat invalid');
+      }
+      if (item.task_force != null && item.task_force !== 1 && item.task_force !== 2) throw new Error('MCTS history task_force invalid');
+      if (item.champion_name != null && (typeof item.champion_name !== 'string' || !item.champion_name.trim())) throw new Error('MCTS history champion name invalid');
+      if (item.win_status != null && item.win_status !== 'Winner' && item.win_status !== 'Loser') throw new Error('MCTS history win status invalid');
+    }
+    return entries;
+  }
+  /** Validate the outage detail envelope against the backend detail contract:
+   *  marked envelope, item, header, every roster entry and a mandatory marked
+   *  fact; count exactly 1 and exactly one marked item; the header match id
+   *  (or its id fallback) owns the response; ten ordered roster slots 1..10
+   *  with task_force 1/2 balanced 5v5; unique positive public ids with
+   *  non-empty names and no private slot; the only tolerated zero id is a
+   *  safely masked slot (player_id 0 + 'Private' + private_slot equal to
+   *  roster_slot); bounded non-negative integer scoreboard stats; a real bans
+   *  array with matching match ids, unique ban slots and bounded champion
+   *  pairs; a fact mirror structurally identical to match/players/bans
+   *  regardless of JSON object key order; and no nested provider access
+   *  grant or conflicting source marker. */
+  const DETAIL_STATS = ['kills', 'deaths', 'assists', 'damage_done_physical', 'damage_taken', 'damage_mitigated', 'healing', 'gold_earned', 'objective_assists'];
+  function mctsMatchDetail(raw, matchId) {
+    if (!marked(raw)) throw new Error('MCTS match failed source validation');
+    if (raw.count !== 1) throw new Error('MCTS match payload count invalid');
+    if (!Array.isArray(raw.matches) || raw.matches.length !== 1) {
+      throw new Error('MCTS match payload must contain a single marked match');
+    }
+    const item = raw.matches[0];
+    if (!marked(item)) throw new Error('MCTS match item failed source validation');
+    const match = item.match;
+    if (!marked(match)) throw new Error('MCTS match header failed source validation');
+    const matchIdValue = match.match_id ?? match.id;
+    if (!publicDecimal(matchIdValue) || String(matchIdValue) !== String(matchId)) {
+      throw new Error('MCTS match ownership mismatch');
+    }
+    const fact = item.fact;
+    if (!fact || typeof fact !== 'object' || Array.isArray(fact)) throw new Error('MCTS match fact missing');
+    if (!marked(fact)) throw new Error('MCTS match fact failed source validation');
+    if (!Array.isArray(item.players) || item.players.length !== 10) throw new Error('MCTS match roster must hold ten slots');
+    const ids = new Set(), forces = { 1: 0, 2: 0 };
+    item.players.forEach((player, index) => {
+      if (!player || typeof player !== 'object' || !Number.isInteger(player.roster_slot) || player.roster_slot !== index + 1) {
+        throw new Error('MCTS match roster slot invalid');
+      }
+      if (player.task_force !== 1 && player.task_force !== 2) throw new Error('MCTS match roster task_force invalid');
+      forces[player.task_force]++;
+      for (const field of DETAIL_STATS) if (!nonNegativeInteger(player[field])) throw new Error('MCTS match roster stat invalid');
+      if (!marked(player)) throw new Error('MCTS match roster entry failed source validation');
+      if (player.player_id === 0) {
+        // Zero ids are only accepted as a safely masked private slot.
+        if (player.player_name !== 'Private' || player.private_slot !== player.roster_slot) {
+          throw new Error('MCTS match roster zero id is not a safe mask');
+        }
+      } else {
+        if (player.private_slot != null) throw new Error('MCTS match roster private slot invalid');
+        if (!publicDecimal(player.player_id)) throw new Error('MCTS match roster identity invalid');
+        if (ids.has(String(player.player_id))) throw new Error('MCTS match roster duplicate participant');
+        ids.add(String(player.player_id));
+        if (typeof player.player_name !== 'string' || !player.player_name.trim()) throw new Error('MCTS match roster name invalid');
+      }
+      if (!publicDecimal(player.match_id) || String(player.match_id) !== String(matchId)) {
+        throw new Error('MCTS match roster match identity mismatch');
+      }
+    });
+    if (forces[1] !== 5 || forces[2] !== 5) throw new Error('MCTS match roster is not a balanced 5v5');
+    if (!Array.isArray(item.bans)) throw new Error('MCTS match bans array missing');
+    const banSlots = new Set();
+    for (const ban of item.bans) {
+      if (!ban || typeof ban !== 'object' || Array.isArray(ban)) throw new Error('MCTS match ban invalid');
+      if (!publicDecimal(ban.match_id) || String(ban.match_id) !== String(matchId)) throw new Error('MCTS match ban match identity mismatch');
+      if (!Number.isInteger(ban.ban_slot) || ban.ban_slot < 1 || banSlots.has(ban.ban_slot)) throw new Error('MCTS match ban slot invalid');
+      banSlots.add(ban.ban_slot);
+      if (!nonNegativeInteger(ban.champion_id)) throw new Error('MCTS match ban champion invalid');
+      if (typeof ban.champion_name !== 'string' || !ban.champion_name.trim()) throw new Error('MCTS match ban champion name invalid');
+    }
+    if (!sameStructure(fact.match, item.match) || !sameStructure(fact.players, item.players) || !sameStructure(fact.bans, item.bans)) {
+      throw new Error('MCTS match fact mirror mismatch');
+    }
+    scanProviderMarks(raw, 0);
+    return item;
+  }
 
   function createLoader({ request, current = () => true, changed = () => {} }) {
     let generation = 0, controller, last, state = { status: 'idle', data: null, error: null, meta: null };
@@ -40,11 +208,15 @@
     }
     return {
       run,
+      // Seed a already-validated page (the outage joint-readiness preload) through
+      // the same publish path so the render's snapshot guard still holds. Performs
+      // no I/O; paging and retry keep using run().
+      seed(data, meta = {}) { publish({ status: 'ready', data, error: null, meta }); },
       retry: () => last && run(last.path, last.meta, last.timeoutMs),
       reset() { generation++; controller?.abort(); last = null; publish({ status: 'idle', data: null, error: null, meta: null }); },
       dispose,
       snapshot: () => state,
     };
   }
-  window.DiscoveryArchive = Object.freeze({ playerMatches, playerCharts, match, searchMatch, createLoader });
+  window.DiscoveryArchive = Object.freeze({ playerMatches, playerCharts, match, searchMatch, createLoader, mctsPlayer, mctsPlayerMatches, mctsMatch, mctsProfile, mctsHistory, mctsMatchDetail });
 })();

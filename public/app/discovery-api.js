@@ -36,8 +36,54 @@
     return originalFetch(target, { ...options, signal });
   }
 
+  // Confirmed-outage routing gate. The backend status owner is authoritative:
+  // only status=outage with outage=true and an active critical outage whose
+  // serviceKey applies to the surface enables the MCTS fallback. Degraded,
+  // warning, resolved and recent-signal states never qualify. Concurrent gate
+  // calls share one in-flight fetch (deduplicated); the result is cleared on
+  // settle so a later visit re-checks and recovers to the canonical source.
+  const OUTAGE_SERVICE_KEYS = {
+    profile: ['hirez_api_service_unavailable'],
+    match: ['hirez_api_service_unavailable', 'match_detail_server_regions'],
+  };
+  function outageDecision(status, surface = 'profile') {
+    if (!status || status.status !== 'outage' || status.outage !== true) return false;
+    const keys = OUTAGE_SERVICE_KEYS[surface] || OUTAGE_SERVICE_KEYS.profile;
+    return Array.isArray(status.activeOutages) && status.activeOutages.some(row =>
+      row && row.status === 'active' && row.severity === 'critical' && keys.includes(row.serviceKey));
+  }
+  let statusGate;
+  function outageStatus({ attempts = 3, delay = 750 } = {}) {
+    if (statusGate) return statusGate;
+    const run = (async () => {
+      let last;
+      for (let attempt = 1; attempt <= attempts; attempt++) {
+        try {
+          const response = await publicFetch(path('/system/hirez-status'), { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+          if (!response.ok) throw new Error('System status endpoint returned ' + response.status);
+          const status = await response.json();
+          if (!status || typeof status.status !== 'string' || typeof status.outage !== 'boolean' || !Array.isArray(status.activeOutages)) {
+            throw new Error('Invalid system status payload');
+          }
+          return status;
+        } catch (error) {
+          last = error;
+          if (attempt < attempts) await new Promise(resolve => setTimeout(resolve, delay));
+        }
+      }
+      throw last;
+    })();
+    statusGate = run;
+    const clear = () => { if (statusGate === run) statusGate = undefined; };
+    run.then(clear, clear);
+    return run;
+  }
+  function hirezOutage(surface = 'profile', options) {
+    return outageStatus(options).then(status => outageDecision(status, surface));
+  }
+
   // Some source-owned widgets contain their own API client. One document-scoped
   // boundary keeps those requests on the same contract as DiscoveryApp.
   window.fetch = publicFetch;
-  window.DiscoveryApi = Object.freeze({ url, path, fetch: publicFetch });
+  window.DiscoveryApi = Object.freeze({ url, path, fetch: publicFetch, outageDecision, hirezOutage });
 })();

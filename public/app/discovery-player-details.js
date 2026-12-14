@@ -424,22 +424,22 @@
       scores.append(n('strong','',[row.kills,row.deaths,row.assists].map(fmt).join(' / ')),n('span','players-meta',profileMatchKda(row)+' '+tr('generated.players.kda','KDA')),n('span','players-meta',profileMatchClock(row.duration_seconds)));card.append(profileMatchIcon(row.champion_name),copy,scores);list.append(card);
     }return list;
   }
-  function profileRecentMatches(ctx,id) {
-    const section=n('section','players-profile-recent'),title=n('h2','players-section-title',tr('generated.players.recentMatches','Recent matches')),sources=n('div','players-controls'),output=n('div'),controls=n('div','players-profile-match-controls');section.append(title,sources,output,controls);let pageNumber=1;const limit=25;let older=false;
+  function profileRecentMatches(ctx,id,mcts=false,initialPage=null) {
+    const section=n('section','players-profile-recent'),title=n('h2','players-section-title',tr('generated.players.recentMatches','Recent matches')),sources=n('div','players-controls'),output=n('div'),controls=n('div','players-profile-match-controls');section.append(title,sources,output,controls);let pageNumber=1;const limit=25;let older=false;let seeded=initialPage==null;
     const recent=button(tr('history.recent','Past 30 days'),()=>{older=false;pageNumber=1;void load();}),past=button(tr('history.loadOlderMatches','Load older matches'),()=>{older=true;pageNumber=1;void load();});sources.append(recent,past,link(tr('generated.stats.playerCharts','Player charts'),'/stats/player/'+id+'/charts','players-inline-link'));
     const loader=window.DiscoveryArchive.createLoader({request:App.request,current:()=>active(ctx),changed:async result=>{
       output.setAttribute('aria-busy',String(result.status==='loading'));recent.disabled=result.status==='loading';past.disabled=result.status==='loading';recent.setAttribute('aria-pressed',String(!older));past.setAttribute('aria-pressed',String(older));title.textContent=older?tr('history.older','Older'):tr('generated.players.recentMatches','Recent matches');controls.replaceChildren();
       if(result.status==='loading'){state(output,tr('generated.players.loading','Loading…'));return;}
       if(result.status==='error'){failure(output,result.error,()=>loader.retry());return;}
       if(result.status!=='ready')return;
-      const rawEntries=rows(result.data);let references=null;if(rawEntries.some(row=>!row.champion_name&&positive(row.champion_id))){try{references=await championReferences();}catch{}if(!active(ctx)||loader.snapshot()!==result)return;}const entries=[...new Map(rawEntries.map(row=>[String(row.match_id),references&&!row.champion_name?championIdentity(row,references):row])).values()];output.replaceChildren();
+      let rawEntries;try{rawEntries=mcts?window.DiscoveryArchive.mctsHistory(result.data,id):rows(result.data);}catch(error){failure(output,error,()=>loader.retry());return;}let references=null;if(rawEntries.some(row=>!row.champion_name&&positive(row.champion_id))){try{references=await championReferences();}catch{}if(!active(ctx)||loader.snapshot()!==result)return;}const entries=[...new Map(rawEntries.map(row=>[String(row.match_id),references&&!row.champion_name?championIdentity(row,references):row])).values()];output.replaceChildren();
       if(!entries.length)output.append(paragraph(older?tr('history.noOlderMatches','No older matches found.'):tr('generated.players.noMatchesRecordedYet','No matches recorded yet.')));
-      else table(output,[tr('generated.players.match.0335207','Match'),tr('generated.players.flags','Flags'),tr('generated.players.champion','Champion'),tr('generated.players.queue','Queue'),tr('common.playerChampions.killsShort','K'),tr('common.playerChampions.deathsShort','D'),tr('common.playerChampions.assistsShort','A'),'KDA',tr('generated.players.result','Result'),tr('generated.players.time','Time'),tr('generated.players.played','Played')],entries.map(row=>[positive(row.match_id)?link('#'+String(row.match_id),'/matches/'+row.match_id+(older?'?source=archive':'')):fmt(row.match_id),profileMatchFlags(row),profileChampionCell(row),profileMatchQueue(row),fmt(row.kills),fmt(row.deaths),fmt(row.assists),profileMatchKda(row),profileMatchResult(row),profileMatchClock(row.duration_seconds),date(row.entry_datetime)]),tr('generated.players.recentMatches','Recent matches'));
-      if(entries.length)output.append(profileMatchMobile(entries,older));
+      else table(output,[tr('generated.players.match.0335207','Match'),tr('generated.players.flags','Flags'),tr('generated.players.champion','Champion'),tr('generated.players.queue','Queue'),tr('common.playerChampions.killsShort','K'),tr('common.playerChampions.deathsShort','D'),tr('common.playerChampions.assistsShort','A'),'KDA',tr('generated.players.result','Result'),tr('generated.players.time','Time'),tr('generated.players.played','Played')],entries.map(row=>[positive(row.match_id)?link('#'+String(row.match_id),'/matches/'+row.match_id+(older&&!mcts?'?source=archive':'')):fmt(row.match_id),profileMatchFlags(row),profileChampionCell(row),profileMatchQueue(row),fmt(row.kills),fmt(row.deaths),fmt(row.assists),profileMatchKda(row),profileMatchResult(row),profileMatchClock(row.duration_seconds),date(row.entry_datetime)]),tr('generated.players.recentMatches','Recent matches'));
+      if(entries.length)output.append(profileMatchMobile(entries,older&&!mcts));
       if(window.DiscoveryPlayerName?.mountMatchTags)output.querySelectorAll('.players-profile-match-flags').forEach(group=>window.DiscoveryPlayerName.mountMatchTags(group,group._performanceTags));
       const info=n('span','players-meta',tr('generated.players.page','Page')+' '+pageNumber+' · '+entries.length+' '+tr('generated.players.paginationShown','shown')),nav=n('div','players-profile-match-pager'),prev=button('‹ '+tr('generated.players.previous','Previous'),()=>{if(pageNumber>1){pageNumber--;void load();}}),next=button(tr('generated.players.next','Next')+' ›',()=>{pageNumber++;void load();});prev.disabled=pageNumber===1;next.disabled=rawEntries.length<limit;nav.append(prev,next);controls.append(info,nav);
     }});
-    const load=()=>loader.run(window.DiscoveryArchive.playerMatches(id,older,limit,(pageNumber-1)*limit),{older,page:pageNumber});void load();return section;
+    const load=()=>{if(!seeded){seeded=true;loader.seed(initialPage,{older:false,page:pageNumber});return;}loader.run(mcts?window.DiscoveryArchive.mctsPlayerMatches(id,limit,(pageNumber-1)*limit):window.DiscoveryArchive.playerMatches(id,older,limit,(pageNumber-1)*limit),{older,page:pageNumber});};void load();return section;
   }
 
   function playerCharts(path,match) {
@@ -623,19 +623,78 @@
     if(selected==='champions'){privateChampionStats(content,data,matches,scope,id);return;}
     privateOverview(content,data,id,matches,champions);
   }
-  async function profileShell(ctx,id,raw,player,selected) {
+  async function profileShell(ctx,id,raw,player,selected,outage=false) {
     await profileControls(ctx,id,raw,player);if(!ctx.current())return null;
     const [hero,notice,history,actions]=Array.from(ctx.body.children),copy=hero.querySelector('.players-profile-copy'),toolbar=hero.querySelector('.players-profile-toolbar');const nameLine=copy.querySelector('.players-profile-name-line');nameLine.append(history);if(window.DiscoveryPlayerName){const tagHost=n('span','players-profile-tags');nameLine.append(tagHost);if(selected==='friends'||selected==='relationships'){
       window.DiscoveryPlayerName.mountStored?.(tagHost,undefined,id,player);
     }else{
       window.DiscoveryPlayerName.mountTags(tagHost,window.DiscoveryPlayerName.propsFromRow(player));
     }}toolbar.append(actions);ctx.main.querySelector('.players-hub-header')?.remove();
-    ctx.body.replaceChildren(hero,notice);const nav=tabs(ctx.body,id,selected),content=n('div','players-profile-tab-content');ctx.body.append(content);void profileEvidenceTab(ctx,id,nav,selected);ctx.body=content;return content;
+    ctx.body.replaceChildren(hero,notice);const nav=tabs(ctx.body,id,selected),content=n('div','players-profile-tab-content');ctx.body.append(content);if(!outage)void profileEvidenceTab(ctx,id,nav,selected);ctx.body=content;return content;
   }
   async function showProfile(path,match) {
     const id=match[1],child=match[2]||'',url=new URL(path,location.origin),view='player-'+id+(child?'-'+child:'-overview');
     const ctx=begin(view,ui('generated.players.player','Player')+' '+id,child?'/players/'+id:'/players');const shellBody=ctx.body;
     try {
+      // Outage mapping: a canonical overview visit is mapped onto the validated MCTS
+      // source and re-rendered through this module's existing profile shell (no
+      // duplicate layout). The temporary URL switch commits only AFTER the raw
+      // response passes source validation; invalid or unavailable data never switches
+      // and never fabricates data. Direct /mcts visits render the same shell and
+      // recover to canonical when the status gate says the source is healthy again.
+      // Child tabs and the private /mcts-profile path stay canonical/untouched.
+      const mctsMode=url.pathname.startsWith('/mcts/');
+      if(!child){
+        const outage=await window.DiscoveryApi?.hirezOutage?.('profile').catch(()=>null);
+        if(!ctx.current())return;
+        if(outage===true||mctsMode){
+          if(outage!==true){App.navigate('/players/'+id+url.search+url.hash);return;}
+          try{
+            const rawMcts=await App.request(window.DiscoveryArchive.mctsPlayer(id),{timeoutMs:30000});
+            if(!ctx.current())return;
+            const mp=window.DiscoveryArchive.mctsProfile(rawMcts,id);
+            if(!ctx.current())return;
+            // Joint readiness: the temporary URL commits only after BOTH the
+            // provisional profile AND the initial bare history page pass source
+            // validation. The history page is fetched exactly once here and
+            // preloaded into the recent-matches loader below, so the first render
+            // never re-fetches it (single fetch); paging and retry keep fetching
+            // normally. An empty initial page is unproven and never switches.
+            const historyRaw=await App.request(window.DiscoveryArchive.mctsPlayerMatches(id,25,0),{timeoutMs:30000});
+            if(!ctx.current())return;
+            const initialHistory=window.DiscoveryArchive.mctsHistory(historyRaw,id);
+            if(!ctx.current())return;
+            if(!initialHistory.length)throw new Error('MCTS history initial page is empty');
+            if(!mctsMode){const mctsUrl='/mcts/players/'+id+url.search+url.hash;App.record(view,mctsUrl);try{window.history.replaceState(window.history.state,'',mctsUrl);}catch{}}
+            const renderPlayer={id:mp.id,name:mp.name,level:mp.level};
+            const avatarMatch=typeof mp.avatar==='string'?/paladins\/avatar\/([1-9]\d{0,9})/.exec(mp.avatar):null;
+            if(avatarMatch){renderPlayer.avatar_id=Number(avatarMatch[1]);renderPlayer.avatar_url=mp.avatar;}
+            const playerTitle=mp.name||ui('generated.players.player','Player')+' '+id;
+            ctx.main.querySelector('h1').textContent=playerTitle;
+            if(document.querySelector('.dashboard-shell')?.dataset.view===view)document.title=playerTitle+' · PaladinsCat';
+            ctx.body.replaceChildren();
+            await profileShell(ctx,id,rawMcts,renderPlayer,child,true);if(!ctx.current())return;
+            if(mp.level!=null){const hero=shellBody.querySelector('.players-profile-hero');const copy=hero&&hero.querySelector('.players-profile-copy');if(copy)copy.append(n('p','players-meta',tr('generated.players.level','Level')+' '+fmt(mp.level)));}
+            ctx.body.append(profileRecentMatches(ctx,id,true,initialHistory));
+            return;
+          }catch(outageError){
+            if(!ctx.current())return;
+            // Direct-URL provenance: a failed provisional MCTS render must never
+            // leave canonical (HiRez) data under a /mcts/ URL. Restore the
+            // canonical player URL in place before the canonical read below.
+            // replaceState runs first: a failure propagates to the existing
+            // failure UI instead of continuing with mismatched provenance.
+            // App.record then syncs currentPath without another navigation.
+            // App.navigate is deliberately not used during an outage: it would
+            // re-enter this route and loop.
+            if(location.pathname.startsWith('/mcts/')){
+              const canonicalUrl='/players/'+id+url.search+url.hash;
+              window.history.replaceState(window.history.state,'',canonicalUrl);
+              App.record(view,canonicalUrl);
+            }
+          }
+        }
+      }
       const {raw,player}=await profile(id);if(!ctx.current())return;const playerTitle=player.name||ui('generated.players.player','Player')+' '+id;ctx.main.querySelector('h1').textContent=playerTitle;if(document.querySelector('.dashboard-shell')?.dataset.view===view)document.title=playerTitle+' · PaladinsCat';ctx.body.replaceChildren();if(player.mcts){await renderMctsProfile(ctx,id,raw.mcts,child,url);return;}await profileShell(ctx,id,raw,player,child);if(!ctx.current())return;
       if(!child) {
         renderProfileOverview(ctx,id,raw,player);
@@ -706,6 +765,17 @@
     });
   });
   App.registerRoute(/^\/players\/([1-9]\d*)(?:\/(matches|champions|loadouts|friends|relationships|evidence))?$/,showProfile);
+
+  // Temporary outage fallback: /mcts/players/<id> routes into the canonical
+  // showProfile handler above. During a server-confirmed outage a canonical
+  // overview visit is mapped onto the validated MCTS source and rendered through
+  // this module's existing profile shell (hero, controls and recent matches);
+  // direct /mcts visits recover to the canonical route when the source is
+  // healthy. The gate is re-checked on every visit and the private
+  // /mcts-profile fallback is untouched.
+  const MCTS_OUTAGE_PLAYER_ROUTE=/^\/mcts\/players\/([1-9]\d*)$/;
+  App.registerRoute(MCTS_OUTAGE_PLAYER_ROUTE,showProfile);
+
   App.registerRoute(/^\/stats\/player\/([1-9]\d*)\/charts$/,playerCharts);
 
   async function exportDeck(ctx,target,deck,status,control) {

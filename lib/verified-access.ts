@@ -22,12 +22,15 @@ export function hasStatsAccess(user: AccessUser | null): boolean {
 
 /** Base profiles keep limited account access until invitation enforcement is enabled.
  *
+ * The /mcts/players/<id> outage fallback mirrors the canonical profile gate so
+ * admission, entitlement and return-path behaviour stay identical.
+ *
  * I/O: in (path: string) -> out boolean
  *
  * refs: none
  */
 export function isLimitedProfilePath(path: string): boolean {
-  return /^\/players\/[1-9]\d*\/?$/.test(path.split(/[?#]/, 1)[0]);
+  return /^\/(?:mcts\/)?players\/[1-9]\d*\/?$/.test(path.split(/[?#]/, 1)[0]);
 }
 
 /** Identify every Community-menu route that requires a signed-in account.
