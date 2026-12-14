@@ -58,3 +58,19 @@ button.notification-popover-entry:hover { background: var(--pc-glass-bg); }
   .rail-bottom { display: flex; flex-direction: row; width: auto; margin: 0; padding: 0; }
   .rail-bottom > :not(.notification) { display: none; }
 }
+
+.site-banner:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 8px 12px 8px 16px;
+  background: var(--pc-bg-elevated, #191d24);
+  border: 1px solid var(--pc-glass-border);
+  border-inline-start: 3px solid var(--accent);
+  border-radius: 12px;
+  color: var(--pc-text);
+}
+.site-banner p { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; font-size: 14px; line-height: 1.45; }
+.site-banner button { flex: none; width: 32px; height: 32px; border-radius: 8px; color: var(--pc-text-secondary); background: transparent; font-size: 22px; }
+.site-banner button:hover, .site-banner button:focus-visible { background: var(--pc-glass-border); color: var(--pc-text); }
