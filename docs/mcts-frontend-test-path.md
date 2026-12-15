@@ -254,11 +254,12 @@ History route serves only `player_id`, `source:"mcts"`, `stats_eligible:false`, 
 
 | Claim | Evidence |
 | --- | --- |
-| Unit test passes | `node --experimental-strip-types --test scripts/mcts-test-api.test.mjs` reports `tests 30`, `pass 30`, `fail 0` |
+| Unit test passes | `node --experimental-strip-types --test scripts/mcts-test-api.test.mjs` reports `tests 31`, `pass 31`, `fail 0` |
 | Career capture is the served file | Unit test hashes the checked-in fixture: `287101` bytes, sha256 `1cd79e887f8b0f3e3fedd3fcd47d8ebd149976f77d24bfca71c88a3ae00b5518`, equal to `MCTS_PROFILE_CAPTURE_SHA256`, and 261 `champion_stats` rows |
 | Career rows reconcile one-to-one | Unit test maps 261 served rows to the 261 captured rows by `(queue_id, champion_id)` (unique) and deep-equals every captured counter, so a rewritten or dropped counter fails |
 | Genuine zeros survive | Unit test asserts Androxus/424 `wins 469`, `losses 462`, `kills 9733`, `deaths 8562`, `assists 6598`, `minion_kills 3131`, `games 931`, plus `building_kills === 0` present on the same row |
 | No served rate | Unit test asserts every career row satisfies `games === wins + losses` and carries neither `win_rate` nor `kda`; the omitted map explains both as renderer-derived |
+| Both KDA formulas pinned | Unit test sums the served Androxus counters (`19782` kills, `16524` deaths, `13134` assists) and asserts the renderer's half-assist formula yields `1.59` while the backend's full-assist formula yields `1.99`, and that no career row carries `kda` |
 | Queue taxonomy | Unit test asserts 19 distinct queue ids, the named scopes (`424` 58 rows/12254 games, `452` 56/4348, `469` 55/2267, `486` 27/57), 56 multi-queue champions, and all 50 rows of the 7 unmapped ids with no `queue_name` anywhere |
 | Mastery stays unavailable | Unit test asserts each of the 59 `champions[]` rows has exactly `champion_id` and `champion_name`, that `mastery` reads `{status:"absent",rows:[],reason:"account is MCTS-only; no player_champions row"}`, and that `champions[].xp`/`level` are in the omitted map |
 | Career provenance walker | Unit test walks every non-null leaf of the career body outside `metadata` (68 distinct paths), requires each to map to a `mcts_player`/`mcts_player_champion_stats`/`mcts_player_match`/`champions:`/`derived:`/`absent:` string, and asserts no path is both served and omitted |

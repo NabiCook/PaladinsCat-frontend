@@ -427,6 +427,24 @@ test("the four imported matches are served verbatim and attributed", async () =>
   }
 });
 
+test("the two KDA formulas diverge on the captured counters", async () => {
+  const { body } = await get("/players/1994750/mcts-profile");
+  const rows = body.champion_stats.filter((row) => row.champion_name === "Androxus");
+  const kills = rows.reduce((total, row) => total + row.kills, 0);
+  const deaths = rows.reduce((total, row) => total + row.deaths, 0);
+  const assists = rows.reduce((total, row) => total + row.assists, 0);
+  // public/app/discovery-player-details.js:500 — the private path halves the assists.
+  const rendererKda = (kills + assists / 2) / Math.max(deaths, 1);
+  // mcts_profile.rs:106 — the backend credits every assist.
+  const backendKda = (kills + assists) / Math.max(deaths, 1);
+  assert.deepEqual([kills, deaths, assists], [19782, 16524, 13134]);
+  assert.equal(rendererKda.toFixed(2), "1.59");
+  assert.equal(backendKda.toFixed(2), "1.99");
+  assert.notEqual(rendererKda.toFixed(2), backendKda.toFixed(2));
+  // The divergence is the reason the body serves no kda at all.
+  assert.equal(body.champion_stats.some((row) => Object.hasOwn(row, "kda")), false);
+});
+
 test("the public route 404s for the private account and stays 200 for the public fixture", async () => {
   const priv = await get("/players/1994750");
   assert.equal(priv.status, 404);
