@@ -79,7 +79,7 @@ Absent groups and reasons; nothing below is zero-filled. Unless a reason says ot
 | `players[].champion_id`, `champion_name`, `task_force`, `party_id`, `kills`, `deaths`, `assists`, `damage_done_physical`, `damage_taken`, `damage_mitigated`, `healing`, `gold_earned`, `objective_assists`, `kda`, `cards`, `items`, `talent_id` | mapped | `scoreboard_1283676580.json:13-22`, shapes `scoreboard_contract.rs:114-130` |
 | `players[].healing_self` | mapped (`null`) | `scoreboard_contract.rs:113` — explicit null, never zero |
 | `players[].talents[].talent_id` | mapped | mirrors the captured `talent_id` (`scoreboard_contract.rs:124`) |
-| `players[].party` | derived | `derivePartyOrdinals` (`scripts/mcts-test-api.mjs:288`, applied at `:519-525`): first-seen 1-based ordinal of each distinct positive `party_id` within one `task_force` (`scoreboard_contract.rs:94`, roster `scoreboard_1283676580.json:13-22`). A repeated id on one team shares its ordinal, the same id on opposing teams is independent, and `null`/`0`/missing yields no field. `party_id` stays verbatim and the roster order is untouched |
+| `players[].party` | derived | `derivePartyOrdinals` (`scripts/mcts-test-api.mjs:478`, applied at `:709-713`): a badge exists only for a `(task_force, party_id)` group of **two or more** players, and its 1-based ordinal is assigned across the whole match in first-appearance order (team 1, then team 2), never restarted per team — the same rule the wrapper applies (`scoreboard.rs:274-282`, contract `scoreboard_contract.rs:94` asserts `party` `0` for every row of the captured match, roster `scoreboard_1283676580.json:13-22`). Solo players, `null`/`0`/missing ids and one-member groups yield no field, so a match with no repeated party id carries no badge at all. `party_id` stays verbatim and the roster order is untouched |
 | `bans[].ban_slot`, `match_id`, `champion_id`, `champion_name` | mapped | `scoreboard_1283676580.json:3-10` |
 | `dataStatus.*` | mapped | `api.rs:701-705` |
 | `fact.match_id` | mapped | `scoreboard_contract.rs:74` |
@@ -233,6 +233,92 @@ mastery for accounts the public pipeline has seen (`player_champions.xp` → a r
 the 7 unmapped ids once the wiki queue taxonomy gains labels for them. None of these can be filled from the current capture,
 and the route serves no placeholder for them.
 
+## Cross-checked against an independent MCTS implementation
+
+Account `1994750` and match `1283676580` were compared against **Tempest Stats** (`https://stats.lowrezstudio.com`), an
+independent MCTS-only implementation serving the same fixture account. The comparison record, with every reference number, is
+the browser capture `tempest-reference-verification.md` (2026-12-15); nothing below was re-fetched for this document.
+
+### Champion stats: 57 of 59 champions bit-exact
+
+| Compared | Result |
+| --- | --- |
+| Champion roster | `59` vs `59` names, identical, no extras on either side |
+| Champions bit-exact on games / W / L / KDA | **`57 / 59`** |
+| Bomb King | ours `382 W / 370 L` (`752`) · reference `382 / 371` (`753`) · KDA `1.53` both |
+| Terminus | ours `101 / 74` (`175`) · reference `102 / 74` (`176`) · KDA `2.21` vs `2.19` |
+| Account totals | ours `19,024 / 9,451 / 9,573` · reference `19,026 / 9,452 / 9,574` (**−2 / −1 / −1**) |
+| Aggregate KDA | `1.87` vs `1.87` — exact |
+| Per-match K/D/A | `8.2 / 7.2 / 10.5` vs `8.2 / 7.2 / 10.5` — exact |
+
+Both deltas are one game on one champion in the same direction (the reference holds one more), which is capture-time drift
+between two independently accumulated datasets, not a mapping error: every derived formula this path owns reproduces the
+reference exactly. No capture, mapper or served number was changed on this account as a result.
+
+Match `1283676580` also agrees player by player on gold, objective assists, damage, damage taken, shielding, healing and
+K/D/A — no divergence found there either.
+
+### The KDA formula is settled
+
+The reference's own arithmetic on match `1283468576` — `14/12/10 → 1.58`, `9/6/15 → 2.75`, `8/6/18 → 2.83` — is
+`(kills + assists/2) / max(deaths,1)`, i.e. **half assists**: exactly `privateKda` (`:500`), and **not** the backend route's
+full-assist KDA (`mcts_profile.rs:106`). The career body therefore keeps serving no `kda` field, and the rendered number stays
+the renderer's own half-assist value.
+
+### Party badges: the rule this reference corrected
+
+A badge marks a **group**, never a party id. The rule now implemented is: a badge exists only for a
+`(task_force, party_id)` group of **two or more** players, its ordinal is assigned across the whole match in
+first-appearance order (team 1, then team 2), never restarting per team, and solo players carry no badge. That is also what
+the wrapper itself does (`scoreboard.rs:274-282`: only a group with `parties[&key].len() > 1` consumes an ordinal) and what
+the wrapper contract asserts (`scoreboard_contract.rs:94`: `party` is `0` for every row of the captured match).
+
+Consequence: the captured match now renders **zero** badges, which is what the reference renders for it. For `1283468576`
+the reference badges only its three two-member groups (`1,1 / 2,2 / 3,3`) and leaves the four solo players unbadged.
+
+### Duration, map label and played timestamp: three verdicts
+
+| Field | Ours | Reference | Verdict |
+| --- | --- | --- | --- |
+| Duration | `1026` (`17:06`) | `17:15` (`1,035`) | **(a) different source column.** Ours is the match-level `MATCH_DURATION` wire field copied verbatim (`scoreboard.rs:98`, contract `scoreboard_contract.rs:78`). `1,035` is the per-player `TIME_IN_MATCH_SEC` this same capture already carries (`scoreboard.rs:247`, contract `:93`; every roster row is `1035`), so the reference displays play time where we display match duration. No defect, nothing changed |
+| Map label | `Ranked Serpent Beach` | `Serpent Beach (Classic)` | **(b) reference-side decoration.** The wrapper does not derive or decorate map names at all: it copies the caller-supplied string (`scoreboard.rs:133`, `text(input,"map")`), pinned for this match by `scoreboard_contract.rs:54` and `:75`. The reference strips the queue prefix and appends a classic-variant tag. No defect, nothing changed |
+| Played timestamp | `2026-12-12T22:05:55Z` | `12/12/2026, 5:28:22 PM` | **(a) different source column.** Ours is `ENTRY_DATETIME` converted from FILETIME to UTC RFC3339 with no arithmetic (`scoreboard.rs:16-22`, applied at `:134`). Read in the account's UTC−5 rendering that is `5:05:55 PM`; the reference stamp is `1,347 s` later, which neither our duration (`1,026 s`) nor the play time (`1,035 s`) accounts for (entry `+ 1,026 s` → `5:23:01 PM`, `+ 1,035 s` → `5:23:10 PM`). The reference therefore renders a different timestamp field; which one it is stays **unknown** and is re-verifiable only against a reference-side column capture. No defect, nothing changed |
+
+### Reference-only fields we deliberately do not map
+
+| Reference field | Why it stays absent here |
+| --- | --- |
+| Per-player rank/tier + TP (`#178`, `107 TP`; profile `Platinum III`, `42/100 TP`, best `Diamond II`) | The capture carries no rank, tier, points or season column, so serving them would be invention |
+| Cheater flag | A PaladinsCat moderation verdict, not an MCTS field |
+| Dodge count (`Dodges 9`, `Dodged by a private profile`) | No dodge field exists in the capture or on the MCTS wire |
+
+### Taxonomy divergence: four buckets there, five scopes here
+
+The reference's queue filter offers exactly **All · Onslaught · Ranked · Siege** and has no TDM bucket, while this fixture
+carries `469 Team Deathmatch` (`2,267` games, `11.92%`). Our five-scope presentation (`casual / onslaught / tdm / ranked /
+special`, from the platform's 71-entry map) is finer than the reference **by design**, so this is a documented divergence,
+not a verification failure. Because the reference exposes no per-mode champion aggregates, **no per-mode equality claim is
+made anywhere**: the 57/59 agreement above is all-mode only. The reference's profile win rate (`Ranked 63.8%`) is a ranked
+win rate, not a share of games; our ranked scope is `57` games (`0.30%`).
+
+### `Queue #<id>` is a data gap, not a renderer gap
+
+A read-only probe of the production schema (11 candidate sources, artifact `mcts-queue-catalog.json`) found
+`public.queue_types.queue_name` to be the **only** name-bearing queue column in the entire schema: 1,631 public tables carry
+`queue_id`-style columns, `matches` and `mcts_player_match` carry no name column, and there is no queue view. It holds 30
+rows and names **7** of our 19 queue ids — `424`, `452`, `458`, `469`, `486`, `10332`, `10362`. The other **12** — `423`,
+`430`, `431`, `433`, `480`, `481`, `10279`, `10307`, `10325`, `10336`, `10342`, `10343` — have **no name anywhere**: no
+`queue_types` row, no `player_match_history_entries.raw_data->>'Queue'` label (0 pmh rows for those ids), no
+`special_matches.raw_match->>'Queue'`, and no seed `INSERT` in `migrations/`. All 7 ids the renderer falls back on sit inside
+that 12, so `Queue #<id>` renders a missing label rather than losing data. One cosmetic naming divergence is recorded and
+left alone: `458` is stored as `Custom - Brightmarsh` while `PRIVATE_QUEUES` reads `Custom Siege — Brightmarsh`.
+
+### Match-history depth is a dataset property
+
+The reference shows **6** match rows for a 19,026-game account and this capture holds **4**. Sparse match-level history beside
+rich career aggregates is therefore a property of MCTS-only datasets, not of this capture, which corroborates keeping
+account `1994750` with its 4 authentic matches.
+
 ## Dash inventory
 
 Every remaining `—` on the two pages, with its documented absence reason (21 on the profile page, 24 on the match page).
@@ -246,7 +332,8 @@ Every remaining `—` on the two pages, with its documented absence reason (21 o
 | Match | per-row `div.player-elo` | 10 | Capture has no Elo; a separately captured profile is never substituted into scoreboard rows |
 | Match | `Average level`, `Average Elo` in both team summaries | 4 | No captured `profile_snapshot` exists for any roster row |
 
-Match rows, talents, party badges, cards and items no longer dash: they render from the served `fact` projection and the derived party ordinals.
+Match rows, talents, cards and items no longer dash: they render from the served `fact` projection. Party badges are drawn
+only for a two-member group, so this match renders none — an absence by rule, not a missing cap.
 
 History route serves only `player_id`, `source:"mcts"`, `stats_eligible:false`, `row_count:0`, `rows:[]`, `unavailable_reason`; no history body exists in the capture repo, so no row is fabricated.
 
@@ -254,7 +341,7 @@ History route serves only `player_id`, `source:"mcts"`, `stats_eligible:false`, 
 
 | Claim | Evidence |
 | --- | --- |
-| Unit test passes | `node --experimental-strip-types --test scripts/mcts-test-api.test.mjs` reports `tests 31`, `pass 31`, `fail 0` |
+| Unit test passes | `node --experimental-strip-types --test scripts/mcts-test-api.test.mjs` reports `tests 33`, `pass 33`, `fail 0` |
 | Career capture is the served file | Unit test hashes the checked-in fixture: `287101` bytes, sha256 `1cd79e887f8b0f3e3fedd3fcd47d8ebd149976f77d24bfca71c88a3ae00b5518`, equal to `MCTS_PROFILE_CAPTURE_SHA256`, and 261 `champion_stats` rows |
 | Career rows reconcile one-to-one | Unit test maps 261 served rows to the 261 captured rows by `(queue_id, champion_id)` (unique) and deep-equals every captured counter, so a rewritten or dropped counter fails |
 | Genuine zeros survive | Unit test asserts Androxus/424 `wins 469`, `losses 462`, `kills 9733`, `deaths 8562`, `assists 6598`, `minion_kills 3131`, `games 931`, plus `building_kills === 0` present on the same row |
@@ -271,8 +358,8 @@ History route serves only `player_id`, `source:"mcts"`, `stats_eligible:false`, 
 | Provenance agrees both ways | Unit test asserts `GET /_mcts/provenance` returns the same served and omitted maps that `GET /matches/:id` and `GET /players/:id` embed, and that `fact` is served while `facts`/`loadouts` stay omitted |
 | Browser profile page renders | Playwright test passes: heading `SkyeNo1`, hero visible, profile URL and player link present; screenshot visually inspected, omitted stats render as dashes |
 | Browser match page renders | Playwright test passes: `Match 1283676580`, map `Serpent Beach`, match id, Kinessa and Jenos champion titles, `TEAM 1 WIN`, `TEAM 2 DEFEAT`, score `4` / `3`, ten rows, eight bans, `Ranked` tag |
-| Rendered metrics match the capture | Playwright asserts, per row located by champion identity, party badge, talent name/icon and `/stats/loadouts/<champion>?talentId=` href, KDA, credits, objective time, damage, damage taken, shielding and healing against the captured values (e.g. Vora `107,879` damage, `64,259` taken, `3,971` credits, party `1`) |
-| Party ordinals derived per team | Unit test asserts the ten captured rows map to `1,2,-,-,3` / `1,2,-,3,4`, that a repeated id shares an ordinal, and that the same id on opposing teams stays independent |
+| Rendered metrics match the capture | Playwright asserts, per row located by champion identity, no party badge anywhere on the scoreboard, talent name/icon and `/stats/loadouts/<champion>?talentId=` href, KDA, credits, objective time, damage, damage taken, shielding and healing against the captured values (e.g. Vora `107,879` damage, `64,259` taken, `3,971` credits) |
+| Party badge rule | Unit test asserts the ten captured rows render no badge at all (`party` on no row) and, on synthetic ten-row rosters, that a match with no repeated `party_id` yields zero badges, that only two-member groups are badged (`1,1,2,2,-,3,3,-,-,-`, team 2 continuing at `3`), and that the same id on opposing teams is two separate badges |
 | Loadout projection resolves names and icons | Unit test asserts talent `25572` resolves to `Unyielding Pressure` with `/images/champions/Talent Vora Unyielding Pressure.avif`, card `25573` to `A Broken Path`, item `12010` to `Life Rip`, and item `13229` to `Haven` at a genuine level `0` |
 | Join and fallbacks are explicit | Unit test asserts the fact rows follow `player_id` when the roster order is reversed, that unknown and champion-inconsistent ids keep the id with no label, and that a missing captured talent id yields no talent entry |
 | 404 behavior | `curl -s -o /dev/null -w '%{http_code} %{size_download}\\n' http://127.0.0.1:3310/matches/999999999` prints `404 0` |

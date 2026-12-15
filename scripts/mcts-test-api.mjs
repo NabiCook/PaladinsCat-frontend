@@ -30,6 +30,7 @@ const CAPTURE = "tools/mcts_wrapper/rust/tests/";
 const CONTRACT = `${CAPTURE}scoreboard_contract.rs`;
 const FIXTURE = `${CAPTURE}scoreboard_1283676580.json`;
 const API = "tools/mcts_wrapper/rust/src/api.rs";
+const WRAPPER_SCOREBOARD = "tools/mcts_wrapper/rust/src/scoreboard.rs";
 const RANKED_SIEGE_QUEUE_ID = 486;
 const TALENT_REFERENCE = "public/data/paladins-talent-reference.json";
 const CARD_REFERENCE = "public/data/paladins-card-reference.json";
@@ -131,7 +132,7 @@ const MATCH_SERVED = Object.freeze({
   "matches[].players[].source": `${CONTRACT}:91`,
   "matches[].players[].stats_eligible": `${CONTRACT}:92`,
   "matches[].players[].time_in_match": `${CONTRACT}:93`,
-  "matches[].players[].party": `derived: ${CONTRACT}:94 display field; first-seen 1-based ordinal of distinct positive party_id within task_force, from ${FIXTURE}:13-22`,
+  "matches[].players[].party": `derived: ${WRAPPER_SCOREBOARD}:274-282 display field; a badge exists only for a (task_force, party_id) group of two or more players, and its 1-based ordinal is assigned across the whole match in first-appearance order (team 1, then team 2), never restarted per team; a solo player carries no ordinal, so a match with no repeated party_id carries no badge at all (${CONTRACT}:94 asserts party 0 for every row of the captured match), from ${FIXTURE}:13-22`,
   "matches[].players[].win_status": `${CONTRACT}:95`,
   "matches[].players[].champion_name": `${FIXTURE}:13-22`,
   "matches[].players[].champion_id": `${FIXTURE}:13-22`,
@@ -460,31 +461,37 @@ function referenceEntry(table, id, championId) {
 }
 
 /**
- * Derive each player's 1-based party ordinal inside its own task_force.
- * Contract: distinct positive party_id values get consecutive ordinals in
- * capture order; a repeated id on one team shares its ordinal; the same id on
- * opposing teams is independent; null/0/missing ids get no ordinal. Pure — the
- * captured rows are never mutated or reordered.
- * refs: scoreboard_contract.rs:94 (display field), scoreboard_1283676580.json:13-22
+ * Derive each player's 1-based party badge ordinal for one match.
+ * Contract: a badge exists only for a `(task_force, party_id)` group of two or
+ * more players, because a badge marks a group, not a party id. Ordinals are
+ * assigned across the whole match in order of first appearance (team 1 first,
+ * then team 2) and never restart per team, so `1,1,2,2,3,3` is three groups and
+ * a solo player carries no ordinal at all. `null`/`0`/missing ids and
+ * one-member groups yield no entry. Pure: the captured rows are never mutated
+ * or reordered.
+ * refs: scoreboard.rs:274-282 (badge loop: only `parties[&key].len() > 1`
+ *       groups consume an ordinal, in `groups` first-appearance order),
+ *       scoreboard_contract.rs:94 (`party` display field, asserted 0 for every
+ *       row of the captured match), scoreboard_1283676580.json:13-22
  * I/O types: `rows: object[] -> Map<number, number>` (player_id -> ordinal).
  */
 export function derivePartyOrdinals(rows) {
-  const ordinals = new Map();
-  const ordinalByParty = new Map();
-  const nextOrdinalByTeam = new Map();
+  const membersByGroup = new Map();
   for (const row of rows) {
     const playerId = positiveInteger(row.player_id);
     const partyId = positiveInteger(row.party_id);
     if (!playerId || !partyId) continue;
-    const team = String(row.task_force ?? "");
-    const key = `${team}:${partyId}`;
-    let ordinal = ordinalByParty.get(key);
-    if (ordinal === undefined) {
-      ordinal = (nextOrdinalByTeam.get(team) ?? 0) + 1;
-      nextOrdinalByTeam.set(team, ordinal);
-      ordinalByParty.set(key, ordinal);
-    }
-    ordinals.set(playerId, ordinal);
+    const key = `${String(row.task_force ?? "")}:${partyId}`;
+    const members = membersByGroup.get(key) ?? [];
+    members.push(playerId);
+    membersByGroup.set(key, members);
+  }
+  const ordinals = new Map();
+  let badge = 0;
+  for (const members of membersByGroup.values()) {
+    if (members.length < 2) continue;
+    badge += 1;
+    for (const playerId of members) ordinals.set(playerId, badge);
   }
   return ordinals;
 }

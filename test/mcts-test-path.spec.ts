@@ -19,7 +19,6 @@ test.beforeAll(async () => {
 
 type RenderedRow = {
   champion: string;
-  party: number | null;
   talentId: number;
   talentName: string;
   kda: string;
@@ -32,18 +31,20 @@ type RenderedRow = {
 };
 
 // Captured per-player values for match 1283676580, keyed by champion identity so
-// the assertions never depend on display order.
+// the assertions never depend on display order. No row carries a party badge:
+// the captured match has no repeated party id, and a badge exists only for a
+// (task_force, party_id) group of two or more players.
 const CAPTURED_ROWS: RenderedRow[] = [
-  { champion: "Vora", party: 1, talentId: 25572, talentName: "Unyielding Pressure", kda: "13 / 14 / 21", credits: "3,971", objective: "16", damage: "107,879", taken: "64,259", shielding: "0", healing: "0" },
-  { champion: "Furia", party: 2, talentId: 23394, talentName: "Cherish", kda: "7 / 7 / 24", credits: "4,094", objective: "32", damage: "44,055", taken: "47,092", shielding: "11,119", healing: "127,649" },
-  { champion: "Kinessa", party: null, talentId: 16456, talentName: "Steady Aim", kda: "28 / 6 / 24", credits: "5,408", objective: "4", damage: "192,018", taken: "47,634", shielding: "0", healing: "0" },
-  { champion: "Terminus", party: null, talentId: 19943, talentName: "Undying", kda: "8 / 12 / 14", credits: "3,981", objective: "269", damage: "75,689", taken: "142,541", shielding: "0", healing: "0" },
-  { champion: "Khan", party: 3, talentId: 22890, talentName: "Storm of Bullets", kda: "10 / 7 / 30", credits: "4,130", objective: "72", damage: "85,615", taken: "104,766", shielding: "51,478", healing: "7,664" },
-  { champion: "Jenos", party: 1, talentId: 19223, talentName: "Luminary", kda: "2 / 7 / 33", credits: "4,360", objective: "34", damage: "12,768", taken: "44,129", shielding: "4,095", healing: "170,311" },
-  { champion: "Lian", party: 2, talentId: 18816, talentName: "Alacrity", kda: "14 / 14 / 23", credits: "4,645", objective: "32", damage: "148,587", taken: "70,465", shielding: "0", healing: "0" },
-  { champion: "Androxus", party: null, talentId: 19292, talentName: "Dark Stalker", kda: "21 / 15 / 5", credits: "4,281", objective: "14", damage: "89,529", taken: "67,625", shielding: "0", healing: "0" },
-  { champion: "Yagorath", party: 3, talentId: 26699, talentName: "Corrosive Acid", kda: "6 / 16 / 15", credits: "3,794", objective: "69", damage: "74,868", taken: "174,065", shielding: "0", healing: "4,259" },
-  { champion: "Inara", party: 4, talentId: 16601, talentName: "Mother's Grace", kda: "7 / 14 / 12", credits: "4,293", objective: "342", damage: "80,540", taken: "139,372", shielding: "38,444", healing: "0" },
+  { champion: "Vora", talentId: 25572, talentName: "Unyielding Pressure", kda: "13 / 14 / 21", credits: "3,971", objective: "16", damage: "107,879", taken: "64,259", shielding: "0", healing: "0" },
+  { champion: "Furia", talentId: 23394, talentName: "Cherish", kda: "7 / 7 / 24", credits: "4,094", objective: "32", damage: "44,055", taken: "47,092", shielding: "11,119", healing: "127,649" },
+  { champion: "Kinessa", talentId: 16456, talentName: "Steady Aim", kda: "28 / 6 / 24", credits: "5,408", objective: "4", damage: "192,018", taken: "47,634", shielding: "0", healing: "0" },
+  { champion: "Terminus", talentId: 19943, talentName: "Undying", kda: "8 / 12 / 14", credits: "3,981", objective: "269", damage: "75,689", taken: "142,541", shielding: "0", healing: "0" },
+  { champion: "Khan", talentId: 22890, talentName: "Storm of Bullets", kda: "10 / 7 / 30", credits: "4,130", objective: "72", damage: "85,615", taken: "104,766", shielding: "51,478", healing: "7,664" },
+  { champion: "Jenos", talentId: 19223, talentName: "Luminary", kda: "2 / 7 / 33", credits: "4,360", objective: "34", damage: "12,768", taken: "44,129", shielding: "4,095", healing: "170,311" },
+  { champion: "Lian", talentId: 18816, talentName: "Alacrity", kda: "14 / 14 / 23", credits: "4,645", objective: "32", damage: "148,587", taken: "70,465", shielding: "0", healing: "0" },
+  { champion: "Androxus", talentId: 19292, talentName: "Dark Stalker", kda: "21 / 15 / 5", credits: "4,281", objective: "14", damage: "89,529", taken: "67,625", shielding: "0", healing: "0" },
+  { champion: "Yagorath", talentId: 26699, talentName: "Corrosive Acid", kda: "6 / 16 / 15", credits: "3,794", objective: "69", damage: "74,868", taken: "174,065", shielding: "0", healing: "4,259" },
+  { champion: "Inara", talentId: 16601, talentName: "Mother's Grace", kda: "7 / 14 / 12", credits: "4,293", objective: "342", damage: "80,540", taken: "139,372", shielding: "38,444", healing: "0" },
 ];
 
 test("the MCTS profile page renders the captured player without fabricated values", async ({ page }) => {
@@ -138,16 +139,15 @@ test("the MCTS match page renders the captured map, id, roster and team 1 winner
   await expect(rows).toHaveCount(10);
   await expect(page.locator("#browser-scoreboard a.talent-link")).toHaveCount(10);
 
+  // Cross-checked against Tempest Stats for this match: it renders no party
+  // badge, because no party_id repeats. A badge exists only for a
+  // (task_force, party_id) group of two or more players (scoreboard.rs:274-282).
+  await expect(page.locator("#browser-scoreboard .party-badge")).toHaveCount(0);
+
   // Every rendered row is matched by champion identity, never by display order.
   for (const expected of CAPTURED_ROWS) {
     const row = rows.filter({ has: page.locator(`img.champion-icon[alt="${expected.champion}"]`) });
     await expect(row, `${expected.champion} row`).toHaveCount(1);
-
-    if (expected.party == null) {
-      await expect(row.locator(".party-badge")).toHaveCount(0);
-    } else {
-      await expect(row.locator(".party-badge")).toHaveText(String(expected.party));
-    }
 
     const slug = expected.champion.toLowerCase().replace(/[^a-z0-9]/g, "");
     const talentLink = row.locator(`a.talent-link[href="/stats/loadouts/${slug}?talentId=${expected.talentId}"]`);

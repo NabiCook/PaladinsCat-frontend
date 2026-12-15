@@ -130,24 +130,66 @@ test("the captured match header and roster values are served byte-for-byte", asy
   assert.equal("limited" in detail.match, false);
 });
 
-test("party ordinals are first-seen distinct party_id within each task force", async () => {
+/** Party badge per roster row, in capture order; `null` where no badge is drawn. */
+function badges(rows) {
+  const ordinals = derivePartyOrdinals(rows);
+  return rows.map((row) => ordinals.get(row.player_id) ?? null);
+}
+
+test("the captured match renders no party badge at all", async () => {
   const { body } = await get("/matches/1283676580");
-  const parties = Object.fromEntries(body.matches[0].players.map((player) => [player.champion_name, player.party ?? null]));
-  assert.deepEqual(parties, {
-    Vora: 1, Furia: 2, Kinessa: null, Terminus: null, Khan: 3,
-    Jenos: 1, Lian: 2, Androxus: null, Yagorath: 3, Inara: 4,
-  });
+  assert.deepEqual(body.matches[0].players.map((player) => player.party ?? null),
+    [null, null, null, null, null, null, null, null, null, null]);
 });
 
-test("a repeated party_id shares one ordinal and opposing teams never collide", () => {
+test("a match whose party ids never repeat renders zero badges", () => {
   const rows = [
-    { player_id: 1, task_force: 1, party_id: 77 },
-    { player_id: 2, task_force: 1, party_id: 77 },
-    { player_id: 3, task_force: 1, party_id: 88 },
+    { player_id: 1, task_force: 1, party_id: 71 },
+    { player_id: 2, task_force: 1, party_id: 72 },
+    { player_id: 3, task_force: 1, party_id: 0 },
     { player_id: 4, task_force: 1, party_id: 0 },
-    { player_id: 5, task_force: 2, party_id: 77 },
+    { player_id: 5, task_force: 1, party_id: 73 },
+    { player_id: 6, task_force: 2, party_id: 81 },
+    { player_id: 7, task_force: 2, party_id: 82 },
+    { player_id: 8, task_force: 2, party_id: 0 },
+    { player_id: 9, task_force: 2, party_id: 83 },
+    { player_id: 10, task_force: 2, party_id: 84 },
   ];
-  assert.deepEqual(Object.fromEntries(derivePartyOrdinals(rows)), { 1: 1, 2: 1, 3: 2, 5: 1 });
+  assert.deepEqual(badges(rows), [null, null, null, null, null, null, null, null, null, null]);
+});
+
+test("only a group of two or more players gets a badge, numbered across the match", () => {
+  const rows = [
+    { player_id: 1, task_force: 1, party_id: 501 },
+    { player_id: 2, task_force: 1, party_id: 501 },
+    { player_id: 3, task_force: 1, party_id: 502 },
+    { player_id: 4, task_force: 1, party_id: 502 },
+    { player_id: 5, task_force: 1, party_id: 0 },
+    { player_id: 6, task_force: 2, party_id: 601 },
+    { player_id: 7, task_force: 2, party_id: 601 },
+    { player_id: 8, task_force: 2, party_id: 602 },
+    { player_id: 9, task_force: 2, party_id: 0 },
+    { player_id: 10, task_force: 2, party_id: 0 },
+  ];
+  // Team 2's group continues the numbering at 3; the solo, the one-member
+  // group 602 and both zero ids carry no badge.
+  assert.deepEqual(badges(rows), [1, 1, 2, 2, null, 3, 3, null, null, null]);
+});
+
+test("the same party id on opposing teams is two separate badges", () => {
+  const rows = [
+    { player_id: 1, task_force: 1, party_id: 501 },
+    { player_id: 2, task_force: 1, party_id: 501 },
+    { player_id: 3, task_force: 1, party_id: 0 },
+    { player_id: 4, task_force: 1, party_id: 0 },
+    { player_id: 5, task_force: 1, party_id: 0 },
+    { player_id: 6, task_force: 2, party_id: 501 },
+    { player_id: 7, task_force: 2, party_id: 501 },
+    { player_id: 8, task_force: 2, party_id: 0 },
+    { player_id: 9, task_force: 2, party_id: 0 },
+    { player_id: 10, task_force: 2, party_id: 0 },
+  ];
+  assert.deepEqual(badges(rows), [1, 1, null, null, null, 2, 2, null, null, null]);
 });
 
 test("the fact projection resolves the captured talent name and icon", async () => {
