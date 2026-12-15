@@ -32,10 +32,26 @@ test("the MCTS profile page renders the captured player without fabricated value
   await expect(page.locator(".players-profile-hero")).toBeVisible();
 
   // The SPA hero replaces its provisional "Player 16706730" heading with the
-  // captured name and renders the numeric id in its profile shortcut links.
+  // captured name.
   expect(await page.locator("body").innerText()).toContain("SkyeNo1");
   expect(page.url()).toContain(`/players/${PROFILE_ID}`);
-  await expect(page.locator(`a[href*="/players/${PROFILE_ID}"]`).first()).toBeVisible();
+
+  // The captured level (player.level: 33) renders in the account overview.
+  await expect(page.getByText(/Lv\s*33\b/).first()).toBeVisible();
+
+  // Fields the MCTS capture lacks are omitted from the served body (already
+  // asserted above for kbm_tier) and render as the em-dash absence marker
+  // rather than a fabricated zero.
+  expect(Object.hasOwn(body.player, "kbm_tier"), "served player must omit kbm_tier").toBe(false);
+  await expect(page.locator(".players-profile-ranked .players-ranked-identity strong")).toHaveText("—");
+  await expect(page.locator(".players-profile-ranked .players-ranked-record dd")).toHaveText(["—", "—", "—"]);
+  await expect(page.locator(".players-profile-account .players-profile-overall .players-profile-stat dd")).toHaveText([
+    "—",
+    "—",
+    "—",
+    "—",
+    "—",
+  ]);
   expect(pageErrors).toEqual([]);
 
   const path = resolve(screenshotDir, "mcts-profile.png");
