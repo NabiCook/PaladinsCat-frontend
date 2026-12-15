@@ -263,8 +263,10 @@ test("the private career page renders the captured champion stats by mode", asyn
   await expect(rankedMatch).toContainText("Terminus");
   await expect(rankedMatch).toContainText("Ranked Siege");
   await expect(rankedMatch.locator(".players-profile-match-result")).toHaveText("WIN");
-  // No cross-champion leakage: the two Zhin rows are theirs, and only theirs.
+  // No cross-champion leakage: the two Zhin rows and the two Terminus rows are
+  // exactly the captured ones, and no other champion is attributed a match.
   await expect(matchTable.locator("tbody tr").filter({ hasText: "Zhin" })).toHaveCount(2);
+  await expect(matchTable.locator("tbody tr").filter({ hasText: "Terminus" })).toHaveCount(2);
 
   expect(pageErrors).toEqual([]);
 });
