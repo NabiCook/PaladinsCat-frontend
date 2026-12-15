@@ -4,6 +4,8 @@ import { expect, test } from "@playwright/test";
 
 const PROFILE_ID = "16706730";
 const MATCH_ID = "1283676580";
+const PRIVATE_ID = "1994750";
+const CAPTURED_CAREER_ROWS = 261;
 const screenshotDir = resolve(__dirname, "screenshots");
 
 test.describe.configure({ mode: "serial" });
@@ -167,4 +169,102 @@ test("the MCTS match page renders the captured map, id, roster and team 1 winner
   const path = resolve(screenshotDir, "mcts-match.png");
   await page.screenshot({ path, fullPage: true });
   await test.info().attach("mcts-match.png", { path, contentType: "image/png" });
+});
+
+// Captured career figures for account 1994750, transcribed from
+// test/fixtures/mcts-champstats-1994750.json. Rates use the renderer's own
+// formatting (two decimals + "%"), values the renderer's own grouping.
+test("the private career page renders the captured champion stats by mode", async ({ page }) => {
+  // The public route must 404: that is the only thing that routes the page to
+  // the MCTS body (public/app/discovery-player-details.js:22-45).
+  const publicResponse = await page.request.get(`/api/players/${PRIVATE_ID}`);
+  expect(publicResponse.status()).toBe(404);
+
+  const careerResponse = await page.request.get(`/api/players/${PRIVATE_ID}/mcts-profile`);
+  expect(careerResponse.status()).toBe(200);
+  const career = await careerResponse.json();
+  expect(career.player_id).toBe(1994750);
+  expect(career.privacy_flag).toBe(1);
+  expect(career.source).toBe("mcts");
+  expect(career.champion_stats).toHaveLength(CAPTURED_CAREER_ROWS);
+  for (const row of career.champion_stats) {
+    expect(Object.hasOwn(row, "kda"), `career row ${row.queue_id}/${row.champion_id} must not serve kda`).toBe(false);
+    expect(Object.hasOwn(row, "win_rate"), `career row ${row.queue_id}/${row.champion_id} must not serve win_rate`).toBe(false);
+  }
+
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  await page.goto(`/players/${PRIVATE_ID}`);
+  await expect(page.getByRole("heading", { name: "Barø", exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator(".players-profile-hero .players-directory-tag")).toHaveText("Private Account");
+  // Account level is derived from the captured xp_level (1503414192 -> 387).
+  await expect(page.locator(".players-profile-hero .players-meta", { hasText: "Level 387" })).toBeVisible();
+  // The private renderer's own three tabs, and nothing else.
+  await expect(page.locator(".players-profile-tabs a")).toHaveText(["Stats", "Matches", "Champion Stats"]);
+  expect(pageErrors).toEqual([]);
+
+  await page.goto(`/players/${PRIVATE_ID}/champions`);
+  await expect(page.getByRole("heading", { name: "Champion Stats", exact: true }).first()).toBeVisible({ timeout: 30_000 });
+  // Every scope present in the capture, in the renderer's fixed order.
+  const scopeBar = page.locator(".players-profile-segment");
+  await expect(scopeBar.locator("button")).toHaveText(["All queues", "Ranked", "Casual", "Team Deathmatch", "Onslaught", "Special"]);
+
+  // All-queue totals: 59 champions, 19024 games, 9451 wins of that.
+  await expect(page.locator(".players-champion-summary dd")).toHaveText(["59", "19,024", "49.68%"]);
+
+  // Mastery is absent for an MCTS-only account, so the champion table has no
+  // Level column at all — it must never render a level inferred from matches.
+  const championTable = page.locator('[role="region"][aria-label="Champion Stats"]');
+  await expect(championTable.locator("thead th")).toHaveText([
+    "Name", "Matches", "W", "L", "Win rate", "K / D / A", "KDA",
+  ]);
+  expect(await page.locator("body").innerText()).not.toContain("Level 0");
+
+  // Androxus across all queues: 1853 games from 469w/462l casual, 288w/353l
+  // onslaught and 2w ranked.
+  const androxus = championTable.locator("tbody tr").filter({ has: page.locator("th", { hasText: "Androxus" }) });
+  await expect(androxus).toHaveCount(1);
+  await expect(androxus.locator("td")).toHaveText(["1,853", "895", "958", "48.30%", "19,782 / 16,524 / 13,134", "1.59"]);
+
+  // A queue with no PRIVATE_QUEUES label keeps its captured rows and renders
+  // the fallback name rather than an invented one.
+  const queueTable = page.locator('[role="region"][aria-label="Queues"]');
+  const fallbackQueue = queueTable.locator("tbody tr").filter({ hasText: "Queue #10279" });
+  await expect(fallbackQueue).toHaveCount(1);
+  await expect(fallbackQueue.locator("td")).toHaveText(["26", "13", "13", "50.00%", "2.24"]);
+
+  // The same champion under another mode tab: casual only.
+  await scopeBar.getByRole("button", { name: "Casual", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/players/${PRIVATE_ID}/champions\\?scope=casual`));
+  const casualAndroxus = championTable.locator("tbody tr").filter({ has: page.locator("th", { hasText: "Androxus" }) });
+  await expect(casualAndroxus.locator("td")).toHaveText(["931", "469", "462", "50.38%", "9,733 / 8,562 / 6,598", "1.52"]);
+  // Onslaught keeps its own figures for the same champion.
+  await scopeBar.getByRole("button", { name: "Onslaught", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/players/${PRIVATE_ID}/champions\\?scope=onslaught`));
+  const onslaughtAndroxus = championTable.locator("tbody tr").filter({ has: page.locator("th", { hasText: "Androxus" }) });
+  await expect(onslaughtAndroxus.locator("td")).toHaveText(["641", "288", "353", "44.93%", "7,483 / 5,862 / 4,701", "1.68"]);
+  // Special carries the seven unmapped queues.
+  await scopeBar.getByRole("button", { name: "Special", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/players/${PRIVATE_ID}/champions\\?scope=special`));
+  await expect(page.locator(".players-champion-summary dd")).toHaveText(["30", "98", "45.92%"]);
+
+  await page.screenshot({ path: resolve(screenshotDir, "mcts-career-champions.png"), fullPage: true });
+
+  // The matches tab renders the 4 imported rows, champion-attributed.
+  await page.goto(`/players/${PRIVATE_ID}/matches`);
+  const matchTable = page.locator('[role="region"][aria-label="Recent Matches"]');
+  await expect(matchTable.locator("tbody tr")).toHaveCount(4, { timeout: 30_000 });
+  await expect(matchTable.locator("thead th")).toHaveText([
+    "Match", "Champion", "Queue", "K", "D", "A", "KDA", "Result", "Time", "Played",
+  ]);
+  const rankedMatch = matchTable.locator("tbody tr").filter({ hasText: "#1283283871" });
+  await expect(rankedMatch).toHaveCount(1);
+  await expect(rankedMatch).toContainText("Terminus");
+  await expect(rankedMatch).toContainText("Ranked Siege");
+  await expect(rankedMatch.locator(".players-profile-match-result")).toHaveText("WIN");
+  // No cross-champion leakage: the two Zhin rows are theirs, and only theirs.
+  await expect(matchTable.locator("tbody tr").filter({ hasText: "Zhin" })).toHaveCount(2);
+
+  expect(pageErrors).toEqual([]);
 });

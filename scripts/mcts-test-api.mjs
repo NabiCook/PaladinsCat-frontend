@@ -7,13 +7,22 @@
  * capture repo; every omitted field is listed with a reason in
  * GET /_mcts/provenance.
  *
- * refs: endpoint GET /players/{id}, GET /matches/{id}, GET /players/{id}/matches
+ * refs: endpoint GET /players/{id}, GET /matches/{id}, GET /players/{id}/matches,
+ *       GET /players/{id}/mcts-profile
  */
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BAN_CAPTURE, MATCH_CAPTURE, PROFILE_CAPTURE, ROSTER_CAPTURE } from "../test/fixtures/mcts-captures.mjs";
+import {
+  BAN_CAPTURE,
+  MATCH_CAPTURE,
+  MCTS_PROFILE_CAPTURE,
+  MCTS_PROFILE_CAPTURE_ID,
+  MCTS_PROFILE_CAPTURE_SHA256,
+  PROFILE_CAPTURE,
+  ROSTER_CAPTURE,
+} from "../test/fixtures/mcts-captures.mjs";
 
 const LOOPBACK = "127.0.0.1";
 const DEFAULT_PORT = 3310;
@@ -231,10 +240,184 @@ const HISTORY_SERVED = Object.freeze({
 
 const HISTORY_OMITTED = Object.freeze({});
 
+/**
+ * Identity columns of the private career body. Each one is a real column of
+ * `mcts_player`, in the order the route serves them.
+ * refs: migrations: 290_mcts_player_identity.sql (mcts_player)
+ */
+const MCTS_IDENTITY_FIELDS = Object.freeze([
+  "player_id",
+  "mcts_player_id",
+  "name",
+  "gamer_tag",
+  "privacy_flag",
+  "is_private",
+  "status",
+  "xp_level",
+  "source",
+  "first_seen_at",
+  "last_observed_at",
+]);
+
+/**
+ * Captured career counters in capture order: `mcts_player_champion_stats`
+ * without its audit columns (`source`, `observed_at`, `updated_at`) and without
+ * `player_id`, which is the route's own subject.
+ * refs: migrations: 302_mcts_match_history.sql (mcts_player_champion_stats)
+ */
+const MCTS_CAREER_ROW_FIELDS = Object.freeze([
+  "queue_id",
+  "champion_id",
+  "champion_resolved_id",
+  "champion_name",
+  "wins",
+  "losses",
+  "kills",
+  "deaths",
+  "assists",
+  "minion_kills",
+  "building_kills",
+  "camps_cleared",
+  "distance_traveled",
+  "accolade_hold_the_line",
+  "accolade_no_scope",
+  "accolade_obj_steal",
+  "accolade_revenge",
+  "accolade_tower_dive",
+  "kills_single",
+  "kills_double",
+  "kills_triple",
+  "kills_quadra",
+  "kills_penta",
+  "kills_first_blood",
+  "kills_fire_giant",
+  "kills_gold_fury",
+  "kills_phoenix",
+  "kills_siege_juggernaut",
+  "kills_wild_juggernaut",
+  "kills_bull_king",
+  "spree_killing",
+  "spree_rampage",
+  "spree_unstoppable",
+  "spree_godlike",
+  "spree_immortal",
+  "spree_divine",
+  "spree_shutdown",
+]);
+
+/**
+ * Imported match columns, in capture order. `paladinscat_match` and
+ * `private_player_id` are served as captured: `false` and `null` are genuine
+ * values here, not absences.
+ * refs: migrations: 302_mcts_match_history.sql (mcts_player_match)
+ */
+const MCTS_MATCH_ROW_FIELDS = Object.freeze([
+  "match_id",
+  "queue_id",
+  "champion_id",
+  "champion_name",
+  "task_force",
+  "win",
+  "kills",
+  "deaths",
+  "assists",
+  "level",
+  "duration_seconds",
+  "entry_datetime",
+  "character_stats_log_id",
+  "paladinscat_match",
+  "private_player_id",
+]);
+
+/**
+ * Queue ids the SPA has no label for: PRIVATE_QUEUES carries no entry, so the
+ * renderer falls back to `Queue #<id>` under scope `special`.
+ * refs: public/app/discovery-player-details.js:504 (PRIVATE_QUEUES), :512 (privateQueueInfo)
+ */
+const MCTS_UNMAPPED_QUEUE_IDS = Object.freeze([481, 10279, 10307, 10325, 10336, 10342, 10343]);
+
+/** The name join both career and match rows use; never a hardcoded name table. */
+const CHAMPION_NAME_JOIN =
+  "derived: champion_name = champions:name where champions:id = COALESCE(champion_resolved_id,champion_id)";
+
+const UNMAPPED_QUEUE_REASON =
+  `absent: queue names for ${MCTS_UNMAPPED_QUEUE_IDS.join(", ")} — no label in PRIVATE_QUEUES; ` +
+  "renders Queue #<id>/special";
+
+function identitySource(field) {
+  return `mcts_player:${field}; migration=290_mcts_player_identity.sql; player_id=${MCTS_PROFILE_CAPTURE_ID}; key=player_id`;
+}
+
+function careerSource(field) {
+  return `mcts_player_champion_stats:${field}; migration=302_mcts_match_history.sql; player_id=${MCTS_PROFILE_CAPTURE_ID}; key=(queue_id,champion_id)`;
+}
+
+function matchSource(field) {
+  return `mcts_player_match:${field}; migration=302_mcts_match_history.sql; player_id=${MCTS_PROFILE_CAPTURE_ID}; key=match_id`;
+}
+
+const MCTS_PROFILE_SERVED = Object.freeze({
+  ...Object.fromEntries(MCTS_IDENTITY_FIELDS.map((field) => [field, identitySource(field)])),
+  captured_at_utc:
+    `derived: metadata.captured_at_utc of test/fixtures/mcts-champstats-1994750.json ` +
+    `(sha256 ${MCTS_PROFILE_CAPTURE_SHA256}) — the read moment of every row in this body`,
+  ...Object.fromEntries(MCTS_CAREER_ROW_FIELDS.map((field) => [`champion_stats[].${field}`, careerSource(field)])),
+  "champion_stats[].champion_name": CHAMPION_NAME_JOIN,
+  "champion_stats[].games":
+    "derived: games = wins + losses; inputs=mcts_player_champion_stats:wins,losses; " +
+    "served because the champion table reads row.games (public/app/discovery-player-details.js:537-542) " +
+    "and would render 0 for every champion without it",
+  "champions[].champion_id":
+    `mcts_player_champion_stats:champion_resolved_id; migration=302_mcts_match_history.sql; ` +
+    `player_id=${MCTS_PROFILE_CAPTURE_ID}; key=(queue_id,champion_id); distinct champion set`,
+  "champions[].champion_name": CHAMPION_NAME_JOIN,
+  ...Object.fromEntries(MCTS_MATCH_ROW_FIELDS.map((field) => [`matches[].${field}`, matchSource(field)])),
+  "matches[].champion_name": CHAMPION_NAME_JOIN,
+  "mastery.status": "absent: no mcts_player_champion row exists for an MCTS-only account; the capture records status `absent`",
+  "mastery.reason":
+    "absent: reason recorded by the capture — the public pipeline has never seen this account, so no mastery row exists",
+  metadata:
+    `captured: test/fixtures/mcts-champstats-1994750.json (sha256 ${MCTS_PROFILE_CAPTURE_SHA256}); ` +
+    "capture provenance block — row counts, selection reason, migration refs; not a served data field",
+});
+
+const MCTS_PROFILE_OMITTED = Object.freeze({
+  "player.portal_id":
+    "absent: the capture omits portal_user_id as sensitive (metadata.identity_omitted_columns); no portal identity is served",
+  "player.battle_pass_xp": "absent: no renderer reads it, so the career body does not carry it",
+  "player.char_profiles": "absent: the character-profile body is a separate capture (migration 294) and is not part of this route",
+  "player.loadouts": "absent: the loadout body is a separate capture (migration 294) and is not part of this route",
+  "player.inventory": "absent: the inventory body is a separate capture (migration 294) and is not part of this route",
+  "player.observations": "absent: observation count is capture bookkeeping, not profile data",
+  "player.privacy_changed_at": "absent: privacy history lives in mcts_player_observation",
+  "player.last_run_id": "absent: capture bookkeeping — which ingestion run produced the row",
+  "player.last_member": "absent: capture bookkeeping",
+  "player.account_level":
+    "derived: account_level = accountLevel(xp_level); the renderer derives it " +
+    "(public/app/discovery-player-details.js:497), so no stored level is served",
+  "champions[].xp":
+    "absent: champions[].xp / level — MCTS-only account has no player_champions row; mastery reads as unavailable, never 0",
+  "champions[].level":
+    "absent: champions[].xp / level — MCTS-only account has no player_champions row; mastery reads as unavailable, never 0",
+  "champion_stats[].kda":
+    "derived: kda = (kills + assists/2) / max(deaths,1); renderer formula, not served — privateKdaText prefers a " +
+    "served row.kda, so serving it would silently replace the private path's half-assist value",
+  "champion_stats[].win_rate":
+    "derived: win_rate = wins / (wins + losses); the renderer computes it (recordWinRate), so no rate is served",
+  "champion_stats[].queue_name": UNMAPPED_QUEUE_REASON,
+  "matches[].queue_name": UNMAPPED_QUEUE_REASON,
+  "matches[].champion_resolved_id":
+    "absent: the captured match row carries champion_id and the joined champion_name; the resolved catalogue id is not in the captured body",
+  champion_catalog:
+    "absent: the capture's catalogue copy duplicates public/data reference tables and is not served",
+  "mastery.rows": "absent: no mastery row exists to serve (status absent)",
+});
+
 const PROVENANCE_ROUTES = Object.freeze({
   "GET /players/:id": { served: PROFILE_SERVED, omitted: PROFILE_OMITTED },
   "GET /matches/:id": { served: MATCH_SERVED, omitted: MATCH_OMITTED },
   "GET /players/:id/matches": { served: HISTORY_SERVED, omitted: HISTORY_OMITTED },
+  "GET /players/:id/mcts-profile": { served: MCTS_PROFILE_SERVED, omitted: MCTS_PROFILE_OMITTED },
 });
 
 function positiveInteger(value) {
@@ -554,6 +737,98 @@ function mapHistoryEnvelope(envelope) {
   return body;
 }
 
+/**
+ * Copy the whitelisted fields of one captured row, preserving genuine zeros,
+ * `false` and `null` values exactly as captured. Audit columns and any field the
+ * body does not serve are dropped, never defaulted.
+ * Contract: presence-based; a field the capture lacks is left out.
+ * refs: migrations: 302_mcts_match_history.sql
+ * I/O types: `row: object, fields: string[] -> served row`.
+ */
+function copyCapturedFields(row, fields) {
+  const served = {};
+  if (!row || typeof row !== "object") return served;
+  for (const field of fields) {
+    if (Object.hasOwn(row, field)) served[field] = row[field];
+  }
+  return served;
+}
+
+/**
+ * One career row: the captured counters plus the `games` sum the champion table
+ * reads. Rates stay out — the renderer derives them.
+ * refs: public/app/discovery-player-details.js:537-542
+ * I/O types: `captured row -> served row`.
+ */
+function mapCareerRow(row) {
+  const served = copyCapturedFields(row, MCTS_CAREER_ROW_FIELDS);
+  const wins = served.wins;
+  const losses = served.losses;
+  if (Number.isSafeInteger(wins) && Number.isSafeInteger(losses)) served.games = wins + losses;
+  return served;
+}
+
+/**
+ * Champion identity only: the id and the joined name. No `xp` and no `level`,
+ * because an MCTS-only account has no `player_champions` row to take them from.
+ * refs: migrations: 302_mcts_match_history.sql
+ * I/O types: `captured champion {id,name} -> {champion_id,champion_name}`.
+ */
+function mapChampionIdentity(row) {
+  const served = {};
+  const championId = positiveInteger(row?.champion_id ?? row?.champion_resolved_id ?? row?.id);
+  if (championId != null) served.champion_id = championId;
+  const name = typeof row?.champion_name === "string" ? row.champion_name : row?.name;
+  if (typeof name === "string") served.champion_name = name;
+  return served;
+}
+
+/**
+ * Mastery as captured: status, rows and reason. An absent status is served with
+ * its reason so the renderer can say "unavailable" instead of inventing a level.
+ * refs: mcts_player_champion (migration 294 body tables)
+ * I/O types: `captured mastery -> served mastery`.
+ */
+function mapMastery(mastery) {
+  const served = {};
+  if (!mastery || typeof mastery !== "object") return served;
+  if (typeof mastery.status === "string") served.status = mastery.status;
+  if (Array.isArray(mastery.rows)) served.rows = mastery.rows.map((row) => ({ ...row }));
+  if (typeof mastery.reason === "string") served.reason = mastery.reason;
+  return served;
+}
+
+/**
+ * Flatten one captured career dataset into the body the private profile route
+ * serves: identity and counts at the root, career rows keyed by
+ * (queue_id, champion_id), match rows keyed by match_id, mastery stated.
+ * Contract: accepts either the capture shape (`player` nested) or an already
+ * flattened upstream body; every value is copied, only `games` is computed.
+ * refs: test/fixtures/mcts-champstats-1994750.json; public/app/discovery-player-details.js:22-45
+ * I/O types: `capture|upstream body -> served body`.
+ */
+export function mapMctsProfileEnvelope(payload) {
+  const player = payload?.player && typeof payload.player === "object" ? payload.player : payload;
+  if (!player || typeof player !== "object") throw new Error("MCTS profile payload has no player row");
+  const id = positiveInteger(player.player_id);
+  if (id == null) throw new Error("MCTS profile payload has no valid player id");
+
+  const body = {};
+  for (const field of MCTS_IDENTITY_FIELDS) {
+    if (Object.hasOwn(player, field)) body[field] = player[field];
+  }
+  const capturedAt = payload.captured_at_utc ?? payload.captured_at ?? payload.metadata?.captured_at_utc;
+  if (typeof capturedAt === "string" && capturedAt.length) body.captured_at_utc = capturedAt;
+  body.champion_stats = (Array.isArray(payload.champion_stats) ? payload.champion_stats : []).map(mapCareerRow);
+  body.champions = (Array.isArray(payload.champions) ? payload.champions : []).map(mapChampionIdentity);
+  body.matches = (Array.isArray(payload.matches) ? payload.matches : []).map((row) =>
+    copyCapturedFields(row, MCTS_MATCH_ROW_FIELDS));
+  body.mastery = mapMastery(payload.mastery);
+  if (payload.metadata && typeof payload.metadata === "object") body.metadata = payload.metadata;
+  body.provenance = { served: MCTS_PROFILE_SERVED, omitted: MCTS_PROFILE_OMITTED };
+  return body;
+}
+
 function fixtureProfileEnvelope() {
   return {
     source: DATA_STATUS.source,
@@ -688,6 +963,22 @@ async function handleRequest(request, response, options) {
     // The SPA awaits this while loading a match and only treats 401/403 as
     // "guest"; a 404 would fail the whole match view.
     sendJson(response, 401, { error: "not authenticated" });
+    return;
+  }
+
+  const mctsProfileMatch = /^\/players\/([1-9]\d{0,11})\/mcts-profile$/.exec(pathname);
+  if (mctsProfileMatch) {
+    const id = Number(mctsProfileMatch[1]);
+    if (!options.upstream) {
+      if (id !== MCTS_PROFILE_CAPTURE_ID) {
+        sendJson(response, 404, { error: "no captured MCTS profile for this id", captured: MCTS_PROFILE_CAPTURE_ID });
+        return;
+      }
+      sendJson(response, 200, mapMctsProfileEnvelope(MCTS_PROFILE_CAPTURE));
+      return;
+    }
+    const payload = await fetchUpstream(options.upstream, `/players/${id}/mcts-profile`);
+    sendJson(response, 200, mapMctsProfileEnvelope(payload));
     return;
   }
 

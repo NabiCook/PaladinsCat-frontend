@@ -1,10 +1,40 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import { decodePlayerProfileResponse } from "../lib/player-profile-response.ts";
 import { createMctsTestApiServer, derivePartyOrdinals, mapMatchEnvelope } from "../scripts/mcts-test-api.mjs";
+import { MCTS_PROFILE_CAPTURE, MCTS_PROFILE_CAPTURE_SHA256 } from "../test/fixtures/mcts-captures.mjs";
 
 let server;
 let base;
+
+/**
+ * Blocks that are served but carry no per-field mapping: `provenance` is the
+ * map itself and `metadata` is the capture's own provenance record (row counts,
+ * selection reason, file sha). Their content is asserted directly instead.
+ */
+const OPAQUE_CAPTURE_BLOCKS = new Set(["provenance", "metadata"]);
+
+/** Provenance sources the career route is allowed to name. */
+const CAREER_SOURCE = /^(derived:|mcts_player|mcts_player_champion_stats|mcts_player_match|champions:|absent:)/;
+
+/** The captured career row without the read-time `games` sum, for one-to-one comparison. */
+function withoutGames(row) {
+  return Object.fromEntries(Object.entries(row).filter(([field]) => field !== "games"));
+}
+
+/** Group served career rows by queue id: rows and games, the two figures the tab bar splits on. */
+function groupByQueue(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    const group = groups.get(row.queue_id) ?? { rows: 0, games: 0 };
+    group.rows += 1;
+    group.games += row.games;
+    groups.set(row.queue_id, group);
+  }
+  return groups;
+}
 
 before(async () => {
   server = createMctsTestApiServer({ upstream: null });
@@ -30,7 +60,7 @@ function collectLeaves(value, prefix = "") {
   if (Array.isArray(value)) return value.flatMap((item) => collectLeaves(item, `${prefix}[]`));
   if (typeof value === "object") {
     return Object.entries(value)
-      .filter(([key]) => !(prefix === "" && key === "provenance"))
+      .filter(([key]) => !(prefix === "" && OPAQUE_CAPTURE_BLOCKS.has(key)))
       .flatMap(([key, child]) => collectLeaves(child, prefix ? `${prefix}.${key}` : key));
   }
   return [{ path: prefix, value }];
@@ -238,3 +268,195 @@ test("an uncaptured player id is a 404 that names the captured id", async () => 
   assert.equal(body.captured, 16706730);
   assert.match(body.error, /no captured profile/);
 });
+
+test("the checked-in career fixture is the captured file, byte for byte", () => {
+  const bytes = readFileSync(new URL("../test/fixtures/mcts-champstats-1994750.json", import.meta.url));
+  assert.equal(bytes.length, 287101);
+  assert.equal(createHash("sha256").update(bytes).digest("hex"), MCTS_PROFILE_CAPTURE_SHA256);
+  assert.equal(MCTS_PROFILE_CAPTURE.player.player_id, 1994750);
+});
+
+test("the private career profile serves the captured identity at the root", async () => {
+  const { status, body } = await get("/players/1994750/mcts-profile");
+  assert.equal(status, 200);
+  assert.deepEqual(
+    Object.fromEntries(Object.keys(body).filter((key) => key !== "provenance" && key !== "metadata" && key !== "champion_stats" && key !== "champions" && key !== "matches" && key !== "mastery").map((key) => [key, body[key]])),
+    {
+      player_id: 1994750,
+      mcts_player_id: 38656700414,
+      name: "Barø",
+      gamer_tag: "Dharix",
+      privacy_flag: 1,
+      is_private: true,
+      status: "private",
+      xp_level: 1503414192,
+      source: "mcts",
+      first_seen_at: "2026-11-03T14:22:07+00:00",
+      last_observed_at: "2026-11-03T14:22:07+00:00",
+      captured_at_utc: "2026-12-15T19:36:55.878746Z",
+    },
+  );
+  assert.equal(body.metadata.captured_at_utc, body.captured_at_utc);
+  assert.deepEqual(body.metadata.source_row_counts.mcts_player_champion_stats.rows_for_player, 261);
+});
+
+test("every captured career row is served one-to-one with the fixture", async () => {
+  const { body } = await get("/players/1994750/mcts-profile");
+  assert.equal(body.champion_stats.length, 261);
+  assert.equal(body.champion_stats.length, MCTS_PROFILE_CAPTURE.champion_stats.length);
+  const servedByKey = new Map(body.champion_stats.map((row) => [`${row.queue_id}:${row.champion_id}`, row]));
+  assert.equal(servedByKey.size, 261, "the (queue_id, champion_id) key must stay unique");
+  for (const captured of MCTS_PROFILE_CAPTURE.champion_stats) {
+    const served = servedByKey.get(`${captured.queue_id}:${captured.champion_id}`);
+    assert.ok(served, `missing career row ${captured.queue_id}/${captured.champion_id}`);
+    // Every captured counter is served verbatim, genuine zeros included.
+    assert.deepEqual(withoutGames(served), captured, `row ${captured.queue_id}/${captured.champion_id}`);
+  }
+});
+
+test("the four named modes keep their captured rows and games", async () => {
+  const { body } = await get("/players/1994750/mcts-profile");
+  const groups = groupByQueue(body.champion_stats);
+  const named = [486, 424, 452, 469].reduce((carry, queueId) => ({ ...carry, [queueId]: groups.get(queueId) }), {});
+  assert.deepEqual(named, {
+    486: { rows: 27, games: 57 },
+    424: { rows: 58, games: 12254 },
+    452: { rows: 56, games: 4348 },
+    469: { rows: 55, games: 2267 },
+  });
+  assert.equal(groups.size, 19);
+});
+
+test("fifty-six champions carry rows in more than one queue", async () => {
+  const { body } = await get("/players/1994750/mcts-profile");
+  const queuesByChampion = new Map();
+  for (const row of body.champion_stats) {
+    const queues = queuesByChampion.get(row.champion_resolved_id) ?? new Set();
+    queues.add(row.queue_id);
+    queuesByChampion.set(row.champion_resolved_id, queues);
+  }
+  assert.equal(queuesByChampion.size, 59);
+  assert.equal([...queuesByChampion.values()].filter((queues) => queues.size > 1).length, 56);
+});
+
+test("a witness career row reconciles and a genuine zero stays present", async () => {
+  const { body } = await get("/players/1994750/mcts-profile");
+  const androxus = body.champion_stats.find((row) => row.queue_id === 424 && row.champion_name === "Androxus");
+  assert.ok(androxus);
+  assert.deepEqual(
+    {
+      champion_id: androxus.champion_id,
+      champion_resolved_id: androxus.champion_resolved_id,
+      wins: androxus.wins,
+      losses: androxus.losses,
+      kills: androxus.kills,
+      deaths: androxus.deaths,
+      assists: androxus.assists,
+      minion_kills: androxus.minion_kills,
+      games: androxus.games,
+    },
+    {
+      champion_id: 2205,
+      champion_resolved_id: 2205,
+      wins: 469,
+      losses: 462,
+      kills: 9733,
+      deaths: 8562,
+      assists: 6598,
+      minion_kills: 3131,
+      games: 931,
+    },
+  );
+  // A counter that is genuinely 0 in every captured row is data, not an absence.
+  assert.equal(androxus.building_kills, 0);
+  assert.equal(Object.hasOwn(androxus, "building_kills"), true);
+  // A captured uint32 wrap-around is served as captured, never "cleaned up".
+  const wrapped = body.champion_stats.find((row) => row.queue_id === 452 && row.champion_name === "Androxus");
+  assert.equal(wrapped.kills_wild_juggernaut, 4294966766);
+});
+
+test("career rows serve the games sum but never win_rate or kda", async () => {
+  const { body } = await get("/players/1994750/mcts-profile");
+  for (const row of body.champion_stats) {
+    assert.equal(row.games, row.wins + row.losses, `games for ${row.queue_id}/${row.champion_id}`);
+    assert.equal(Object.hasOwn(row, "win_rate"), false, `win_rate served on ${row.queue_id}/${row.champion_id}`);
+    assert.equal(Object.hasOwn(row, "kda"), false, `kda served on ${row.queue_id}/${row.champion_id}`);
+  }
+  // The renderer prefers a served row.kda over its own formula (privateKdaText,
+  // public/app/discovery-player-details.js:501); serving it would replace the
+  // half-assist value the private path renders.
+  assert.match(body.provenance.omitted["champion_stats[].kda"], /kills \+ assists\/2/);
+});
+
+test("champion identity is served without xp or level and the absence is stated", async () => {
+  const { body } = await get("/players/1994750/mcts-profile");
+  assert.equal(body.champions.length, 59);
+  for (const champion of body.champions) {
+    assert.deepEqual(Object.keys(champion).sort(), ["champion_id", "champion_name"]);
+  }
+  assert.deepEqual(body.mastery, {
+    status: "absent",
+    rows: [],
+    reason: "account is MCTS-only; no player_champions row",
+  });
+  assert.match(body.provenance.omitted["champions[].xp"], /player_champions/);
+  assert.match(body.provenance.omitted["champions[].level"], /player_champions/);
+});
+
+test("the seven unmapped queues keep all fifty rows and invent no name", async () => {
+  const { body } = await get("/players/1994750/mcts-profile");
+  const unmapped = new Set([481, 10279, 10307, 10325, 10336, 10342, 10343]);
+  const rows = body.champion_stats.filter((row) => unmapped.has(row.queue_id));
+  assert.equal(rows.length, 50);
+  assert.deepEqual([...new Set(rows.map((row) => row.queue_id))].sort((a, b) => a - b), [...unmapped].sort((a, b) => a - b));
+  for (const row of [...body.champion_stats, ...body.matches]) {
+    assert.equal(Object.hasOwn(row, "queue_name"), false, `queue_name inventable on queue ${row.queue_id}`);
+  }
+  assert.match(body.provenance.omitted["champion_stats[].queue_name"], /PRIVATE_QUEUES/);
+  assert.match(body.provenance.omitted["champion_stats[].queue_name"], /481, 10279, 10307, 10325, 10336, 10342, 10343/);
+});
+
+test("the four imported matches are served verbatim and attributed", async () => {
+  const { body } = await get("/players/1994750/mcts-profile");
+  assert.deepEqual(body.matches, MCTS_PROFILE_CAPTURE.matches);
+  assert.equal(body.matches.length, 4);
+  for (const row of body.matches) {
+    assert.equal(row.paladinscat_match, false);
+    assert.equal(row.private_player_id, null);
+    assert.equal(row.level, 0);
+  }
+});
+
+test("the public route 404s for the private account and stays 200 for the public fixture", async () => {
+  const priv = await get("/players/1994750");
+  assert.equal(priv.status, 404);
+  assert.match(priv.body.error, /no captured profile/);
+  const pub = await get("/players/16706730");
+  assert.equal(pub.status, 200);
+  assert.equal(pub.body.player.id, 16706730);
+});
+
+test("the career provenance walker explains every served leaf and duplicates nothing", async () => {
+  const { body } = await get("/players/1994750/mcts-profile");
+  const served = body.provenance.served;
+  const omitted = body.provenance.omitted;
+  for (const leaf of collectLeaves(body)) {
+    const source = served[leaf.path];
+    assert.ok(source, `no provenance for ${leaf.path}`);
+    assert.match(source, CAREER_SOURCE, `${leaf.path} -> ${source}`);
+  }
+  for (const path of Object.keys(served)) {
+    assert.equal(Object.hasOwn(omitted, path), false, `${path} is both served and omitted`);
+  }
+  // The capture block is opaque on purpose; its identity is pinned by the sha.
+  assert.match(served.metadata, new RegExp(MCTS_PROFILE_CAPTURE_SHA256));
+});
+
+test("the provenance route covers the career endpoint", async () => {
+  const { body: index } = await get("/_mcts/provenance");
+  const career = await get("/players/1994750/mcts-profile");
+  assert.deepEqual(index.routes["GET /players/:id/mcts-profile"], career.body.provenance);
+  assert.equal(index.routes["GET /players/:id/mcts-profile"].served["champion_stats[].wins"],
+    "mcts_player_champion_stats:wins; migration=302_mcts_match_history.sql; player_id=1994750; key=(queue_id,champion_id)");
+});
+

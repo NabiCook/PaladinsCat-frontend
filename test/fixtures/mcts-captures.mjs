@@ -5,6 +5,13 @@
  * is synthetic and no default is invented here; fields the capture does not
  * carry are simply absent.
  *
+ * Provenance of the career dataset (MCTS_PROFILE_CAPTURE below): one read-only
+ * capture of the production Postgres tables for private account 1994750,
+ * `test/fixtures/mcts-champstats-1994750.json`, sha256
+ * 1cd79e887f8b0f3e3fedd3fcd47d8ebd149976f77d24bfca71c88a3ae00b5518, 287101 bytes,
+ * byte-identical across two independent sessions. The file is the fixture; the
+ * values in it are never edited by hand.
+ *
  * Provenance:
  * - match header: tools/mcts_wrapper/rust/tests/scoreboard_contract.rs:74-84
  *   (match_id, map, region, queue_id, duration_seconds, entry_datetime,
@@ -17,6 +24,7 @@
  *   (PLAYER_ID (9 << 32) | 16706730, NAME "SkyeNo1", PRIVACY_FLAG 0,
  *   LEVEL 33, AVATAR_ITEM_ID 25021, XP_LEVEL 11430666)
  */
+import { readFileSync } from "node:fs";
 
 /** Match header asserted by the wrapper scoreboard contract. */
 export const MATCH_CAPTURE = {
@@ -259,3 +267,20 @@ export const PROFILE_CAPTURE = {
   avatar_item_id: 25021,
   xp_level: 11430666,
 };
+
+/**
+ * Career dataset captured for private account 1994750 (`privacy_flag = 1`,
+ * `source = mcts`). The JSON file is the authority: it is read once at module
+ * load and never rewritten, so a served value can only come from the capture.
+ * refs: test/fixtures/mcts-champstats-1994750.json (sha256 below)
+ * I/O types: `JSON file -> { metadata, player, champion_stats, champions, matches, champion_catalog, mastery }`.
+ */
+export const MCTS_PROFILE_CAPTURE = JSON.parse(
+  readFileSync(new URL("./mcts-champstats-1994750.json", import.meta.url), "utf8"),
+);
+
+/** Player id the career capture was taken for. */
+export const MCTS_PROFILE_CAPTURE_ID = MCTS_PROFILE_CAPTURE.player.player_id;
+
+/** sha256 of the checked-in capture file, recorded so a substitution is visible. */
+export const MCTS_PROFILE_CAPTURE_SHA256 = "1cd79e887f8b0f3e3fedd3fcd47d8ebd149976f77d24bfca71c88a3ae00b5518";

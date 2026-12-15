@@ -29,10 +29,17 @@ An uncaptured player or match id returns `404` with the captured id in `captured
 | `GET /players/:id` | Frontend `PlayerResponse` from one wrapper-envelope mapper; uncaptured id `404` |
 | `GET /matches/:id` | `{matches:[detail], dataStatus, provenance}`; `detail` carries match, ten players, eight bans and one `fact` loadout block; uncaptured id `404` |
 | `GET /players/:id/matches` | Typed empty history: `row_count:0`, `rows:[]`, `unavailable_reason` |
+| `GET /players/:id/mcts-profile` | Private career body for `1994750`: identity at the root, `champion_stats[]`, `champions[]`, `matches[]`, `mastery`, `captured_at_utc`, `metadata`, `provenance`; any other id `404` with `captured:1994750` |
 | `GET /auth/me` | `401 {error:"not authenticated"}`; the SPA match loader treats `401` as guest and fails the view on `404` |
-| `GET /_mcts/provenance` | Full served and omitted field maps for the three data routes |
+| `GET /_mcts/provenance` | Full served and omitted field maps for the four data routes |
 
-Live mode: `MCTS_TEST_API_UPSTREAM=http://172.16.7.2:8099` makes the same three data routes call upstream and pass the wrapper envelope through the same mappers; `/auth/me` stays guest.
+The private page needs the pair of behaviours, not just the new route: `profile(id)` in
+`public/app/discovery-player-details.js:22-45` requests `/players/{id}` first and only on HTTP `404` falls back to
+`/players/{id}/mcts-profile`, building `{raw:{mcts}, player:{id, name, mcts:true}, mcts}`. So `GET /players/1994750` stays
+`404` (the public API cannot serve a private account) and `GET /players/16706730` stays `200`.
+
+Live mode: `MCTS_TEST_API_UPSTREAM=http://172.16.7.2:8099` makes the same four data routes call upstream and pass the wrapper
+envelope through the same mappers; `/auth/me` stays guest.
 
 ## Field map: profile
 
@@ -99,6 +106,133 @@ Absent groups and reasons:
 | Absent counters | `healing_bot`, `healing_player_self`, `camps_cleared`, `structure_damage`, `wards_placed`, `towers_destroyed`, `distance_traveled`, `multi_kill_max`, `killing_spree`, `kills_first_blood`, `kills_double`, `kills_triple`, `kills_quadra`, `kills_penta`, `final_match_level` | Capture fixture carries none |
 | Loadout duplicates and access | `facts`, `loadouts`, `snapshots`, `rating_snapshots`, `ratingSnapshots`, `access` | The capture carries one loadout per player, already served as `fact`; duplicating it into `facts`/`loadouts` would double the same rows, and no snapshot or access block exists |
 
+## Private career profile: player 1994750
+
+### Capture
+
+File: `test/fixtures/mcts-champstats-1994750.json`, 287101 bytes,
+sha256 `1cd79e887f8b0f3e3fedd3fcd47d8ebd149976f77d24bfca71c88a3ae00b5518`, byte-identical across two independent read-only
+sessions (`metadata.determinism` in the file). The fixture is the capture; no value in it is edited by hand and the sha is
+asserted by the unit test, so a substitution cannot pass silently.
+`metadata.captured_at_utc` = `2026-12-15T19:36:55.878746Z`; source tables `mcts_player`, `mcts_player_champion_stats`,
+`mcts_player_match`, `champions`, `player_champions`; migrations `290_mcts_player_identity.sql`,
+`302_mcts_match_history.sql`; `metadata.identity_omitted_columns` = `portal_user_id`, `payload_sha256` (sensitive, never served).
+Selection (`metadata.selection_reason`): `privacy_flag = 1`, ranked `486` and casual `424` present, 17 further named queues, 56
+champions in more than one queue, 4 imported matches, highest `SUM(wins+losses) = 19024` among 23 qualifying accounts.
+Totals served from it: 261 career rows, 59 champions, 4 matches, 19 distinct queue ids.
+
+### What the renderer does with the body
+
+`renderMctsProfile` (`public/app/discovery-player-details.js:117173`) renders three tabs `['', 'matches', 'champions']` from
+this one body and nothing else: `privateMatches(data)` reads `data.matches` keyed by `match_id` and sorted `entry_datetime`
+desc, `privateChampions(data, matches, scope)` reads `data.champion_stats`, `privateScopes(data, matches)` builds the mode tab
+bar from the queue ids present, and mastery comes from `data.champions[].xp`.
+
+| Served block | Renderer surface |
+| --- | --- |
+| identity at the root | hero: `name`/`gamer_tag`, `Source: MCTS`, `Private account` tag, account level from `xp_level` |
+| `champion_stats[]` grouped by `queue_id` | mode tab bar (`All queues` + one tab per scope present) and the `Queues` panel |
+| `champion_stats[]` rows of the active scope | `Champion stats` table: champion, games, wins, losses, win rate, K/D/A, KDA |
+| `champions[]` | mastery join only (`level`); absent means no `Level` column at all |
+| `matches[]` | `matches` tab: date, queue, champion, result, K/D/A, duration |
+| `mastery` | none — served so the absence is stated rather than inferred |
+
+### Served structure
+
+```
+{ player_id, mcts_player_id, name, gamer_tag, privacy_flag, is_private, status, xp_level, source,
+  first_seen_at, last_observed_at,          # mcts_player identity, at the root, not nested
+  captured_at_utc,                          # metadata.captured_at_utc
+  champion_stats: [ { queue_id, champion_id, champion_resolved_id, champion_name, <33 counters>, games } ],
+  champions:      [ { champion_id, champion_name } ],
+  matches:        [ { match_id, queue_id, champion_id, champion_name, task_force, win, kills, deaths,
+                      assists, level, duration_seconds, entry_datetime, character_stats_log_id,
+                      paladinscat_match, private_player_id } ],
+  mastery:        { status: "absent", rows: [], reason: "account is MCTS-only; no player_champions row" },
+  metadata, provenance: { served, omitted } }
+```
+
+### Field map: career rows
+
+Three states only: `mapped` (copied from the capture), `derived` (computed from capture values by the named rule), `absent`
+(no such field exists, so the key is not served). 70 served provenance entries and 19 omitted entries; a walker test requires
+every non-null served leaf outside `metadata` to be explained and forbids a path that is both served and omitted.
+
+| Field | State | Source or rule |
+| --- | --- | --- |
+| `queue_id`, `champion_id`, `champion_resolved_id` | mapped | `mcts_player_champion_stats` (migration 302); the key is `(queue_id, champion_id)` |
+| `champion_name` | derived | `champions:name where champions:id = COALESCE(champion_resolved_id, champion_id)`; resolved for 261/261 rows, never a hardcoded table |
+| `wins`, `losses`, `kills`, `deaths`, `assists`, `minion_kills`, `building_kills`, `camps_cleared`, `distance_traveled` | mapped | `mcts_player_champion_stats` columns of the same name |
+| `accolade_hold_the_line`, `accolade_no_scope`, `accolade_obj_steal`, `accolade_revenge`, `accolade_tower_dive` | mapped | same table, `accolade_*` columns |
+| `kills_single`, `kills_double`, `kills_triple`, `kills_quadra`, `kills_penta`, `kills_first_blood`, `kills_fire_giant`, `kills_gold_fury`, `kills_phoenix`, `kills_siege_juggernaut`, `kills_wild_juggernaut`, `kills_bull_king` | mapped | same table, `kills_*` columns |
+| `spree_killing`, `spree_rampage`, `spree_unstoppable`, `spree_godlike`, `spree_immortal`, `spree_divine`, `spree_shutdown` | mapped | same table, `spree_*` columns |
+| `games` | derived | `wins + losses`; see the deviation note below |
+| `win_rate` | absent (derived by the renderer) | `wins / (wins + losses)`, computed by `recordWinRate` in the renderer; no stored or served rate |
+| `kda` | absent (derived by the renderer) | `(kills + assists/2) / max(deaths,1)`, `privateKda`; see the divergence note |
+| `queue_name` | absent | No label exists for the 7 unmapped ids (below); every other name comes from `PRIVATE_QUEUES`, never from the body |
+| `champions[].xp`, `champions[].level` | absent | No `player_champions` row exists for an MCTS-only account; mastery must read as unavailable, never `0` |
+| `matches[].champion_resolved_id` | absent | Not in the captured match body (see `mcts_player_match.champion_id` + the joined name) |
+| `champion_catalog` | absent | The capture's catalogue copy duplicates `public/data` reference tables |
+
+Genuine zeros are data, not absences: 22 of the 33 captured counters are `0` in all 261 rows (`building_kills`,
+`camps_cleared`, `distance_traveled`, all five `accolade_*`, `kills_single` … `kills_first_blood`, `kills_phoenix`, all seven
+`spree_*`), and each is served as `0`. Captured uint32 wrap-arounds are served as captured, e.g. Androxus/452
+`kills_wild_juggernaut = 4294966766` — never "cleaned up", because correcting it would be fabrication.
+
+### Queue taxonomy: 12 mapped, 7 fallback
+
+`privateQueueInfo` (`:505`) reads `PRIVATE_QUEUES` only and ignores any served name; an unknown id becomes `Queue #<id>` with
+scope `special`.
+
+| Group | Queue ids | Rows | Games |
+| --- | --- | --- | --- |
+| ranked | `486` `Ranked Siege` | 27 | 57 |
+| casual | `424` `Casual Siege` | 58 | 12254 |
+| onslaught | `452` `Casual Onslaught` | 56 | 4348 |
+| tdm | `469` `Team Deathmatch` | 55 | 2267 |
+| special (mapped) | `423`, `430`, `431`, `433`, `458`, `480`, `10332`, `10362` | 15 | 15 |
+| special (fallback) | `481` (13), `10279` (17), `10325` (14), `10336` (3), `10307`, `10342`, `10343` (1 each) | 50 | 50 |
+
+That is 19 distinct queue ids: 12 mapped (211 rows) and 7 unmapped (50 rows). The 7 unmapped ids are the documented fallback —
+they render as `Queue #481` … `Queue #10343` under the `Special` tab, with every one of their 50 rows preserved. No name is
+invented for them, and no `queue_name` is served on any row for that reason.
+
+### Mastery and the matches tab
+
+`mastery` is served exactly as captured: `status: "absent"`, `rows: []`, reason `account is MCTS-only; no player_champions
+row`. `champions[]` therefore carries identity only, `privateChampionStats` finds no `xp` for any champion and omits the
+`Level` column entirely — the page says nothing rather than `0`, and no level is inferred from the 4 imported matches.
+
+The 4 imported match rows are served verbatim: `1283333317` (424 Zhin), `1283284068` (424 Zhin), `1283283871` (486 Terminus,
+win), `1282973760` (424 Terminus), all with `paladinscat_match: false`, `private_player_id: null` and `level: 0` as genuine
+captured values. Queue attribution on the tab comes from the same `PRIVATE_QUEUES` lookup, so these rows read
+`Casual Siege` / `Ranked Siege`.
+
+### Two derived-value notes
+
+`games` is the one counter the body computes. The renderer's champion table sums `row.games`
+(`discovery-player-details.js:537-542`) and its per-champion `winRate` is `recordWinRate(row.wins, row.games, null)`, so a
+body without `games` renders `0` games and a blank win rate for all 59 champions. The serving rule is therefore
+`games = wins + losses`, exactly the accumulation the production route performs in SQL
+(`paladinscat-backend/src/backend-rust/src/routes/players/mcts_profile.rs:106-108`: "Rates are derived here, at read time, and
+never stored"). This is the one place where the career body departs from "raw counters only": it makes `games` explicit and
+declares it in provenance as `derived:`. `win_rate` and `kda` stay unserved.
+
+KDA is genuinely two formulas. The private path uses `privateKda` (`:500`) = `(kills + assists/2) / max(deaths,1)` and
+`privateKdaText` prefers a served `row.kda` when present; the production backend serves a full-assist KDA
+(`mcts_profile.rs:106`). Serving `kda` here would silently replace the half-assist value the private path is supposed to
+show, so the body serves none and the rendered numbers are the renderer's own: Androxus all-scope `1.59`
+(`(19782 + 13134/2) / 16524`), casual `1.52`, onslaught `1.68`, team deathmatch `1.66`. The backend formula on the same
+counters reads `1.99` / `1.91` / `2.08` / `2.09` — a different number for the same data, which is exactly why the served
+`kda` must stay empty here.
+
+### What a future capture would add
+
+Deeper match history (the capture keeps a 500-row window ordered `entry_datetime DESC`, only 4 rows exist for this account),
+mastery for accounts the public pipeline has seen (`player_champions.xp` → a real level column), and per-queue coverage for
+the 7 unmapped ids once the wiki queue taxonomy gains labels for them. None of these can be filled from the current capture,
+and the route serves no placeholder for them.
+
 ## Dash inventory
 
 Every remaining `—` on the two pages, with its documented absence reason (21 on the profile page, 24 on the match page).
@@ -120,7 +254,15 @@ History route serves only `player_id`, `source:"mcts"`, `stats_eligible:false`, 
 
 | Claim | Evidence |
 | --- | --- |
-| Unit test passes | `node --experimental-strip-types --test scripts/mcts-test-api.test.mjs` reports `tests 17`, `pass 17`, `fail 0` |
+| Unit test passes | `node --experimental-strip-types --test scripts/mcts-test-api.test.mjs` reports `tests 30`, `pass 30`, `fail 0` |
+| Career capture is the served file | Unit test hashes the checked-in fixture: `287101` bytes, sha256 `1cd79e887f8b0f3e3fedd3fcd47d8ebd149976f77d24bfca71c88a3ae00b5518`, equal to `MCTS_PROFILE_CAPTURE_SHA256`, and 261 `champion_stats` rows |
+| Career rows reconcile one-to-one | Unit test maps 261 served rows to the 261 captured rows by `(queue_id, champion_id)` (unique) and deep-equals every captured counter, so a rewritten or dropped counter fails |
+| Genuine zeros survive | Unit test asserts Androxus/424 `wins 469`, `losses 462`, `kills 9733`, `deaths 8562`, `assists 6598`, `minion_kills 3131`, `games 931`, plus `building_kills === 0` present on the same row |
+| No served rate | Unit test asserts every career row satisfies `games === wins + losses` and carries neither `win_rate` nor `kda`; the omitted map explains both as renderer-derived |
+| Queue taxonomy | Unit test asserts 19 distinct queue ids, the named scopes (`424` 58 rows/12254 games, `452` 56/4348, `469` 55/2267, `486` 27/57), 56 multi-queue champions, and all 50 rows of the 7 unmapped ids with no `queue_name` anywhere |
+| Mastery stays unavailable | Unit test asserts each of the 59 `champions[]` rows has exactly `champion_id` and `champion_name`, that `mastery` reads `{status:"absent",rows:[],reason:"account is MCTS-only; no player_champions row"}`, and that `champions[].xp`/`level` are in the omitted map |
+| Career provenance walker | Unit test walks every non-null leaf of the career body outside `metadata` (68 distinct paths), requires each to map to a `mcts_player`/`mcts_player_champion_stats`/`mcts_player_match`/`champions:`/`derived:`/`absent:` string, and asserts no path is both served and omitted |
+| Private id routing | Unit test asserts `GET /players/1994750` → `404` and `GET /players/1994750/mcts-profile` → `200` with identity at the root, while `GET /players/16706730` stays `200` |
 | Profile body decodes through presence-based boundary | Unit test calls `decodePlayerProfileResponse` and asserts `ok:true`, player `16706730`, `SkyeNo1`, level `33`, avatar `25021` |
 | Absent fields stay absent | Unit test asserts `kbm_tier`, `kbm_points`, `mastery_level`, `wins`, `losses`, `queueRatings` keys are absent; every `healing_self` equals `null`; browser screenshot shows dashes, not zero values |
 | Fixture values match capture | Unit test asserts match `1026`, Kinessa `28` kills and `192018` damage, full roster length `10`, bans length `8`; rows transcribed from `scoreboard_1283676580.json` |
@@ -133,7 +275,8 @@ History route serves only `player_id`, `source:"mcts"`, `stats_eligible:false`, 
 | Loadout projection resolves names and icons | Unit test asserts talent `25572` resolves to `Unyielding Pressure` with `/images/champions/Talent Vora Unyielding Pressure.avif`, card `25573` to `A Broken Path`, item `12010` to `Life Rip`, and item `13229` to `Haven` at a genuine level `0` |
 | Join and fallbacks are explicit | Unit test asserts the fact rows follow `player_id` when the roster order is reversed, that unknown and champion-inconsistent ids keep the id with no label, and that a missing captured talent id yields no talent entry |
 | 404 behavior | `curl -s -o /dev/null -w '%{http_code} %{size_download}\\n' http://127.0.0.1:3310/matches/999999999` prints `404 0` |
-| Standalone Playwright config | The verified run reused the already-running `3310`/`3110` servers (`reuseExistingServer: true`) and reported `2 passed (54.2s)`; a cold compile of a route can exceed the 30s default, so the spec sets a 120s timeout. Both servers' health was checked after the run |
+| Browser career page renders | Playwright test passes (`3 passed (25.7s)` for the whole spec, exit `0`): `/players/1994750` shows `Barø`, the `Private Account` tag, `Level 387`, and exactly the tabs `Stats` / `Matches` / `Champion Stats`; `/players/1994750/champions` shows `59` champions / `19,024` matches / `49.68%`, the six scope buttons, Androxus `1,853` / `895` / `958` / `48.30%` / `19,782 / 16,524 / 13,134` / `1.59`, `Queue #10279` with `26` / `13` / `13` / `50.00%` / `2.24`, the same champion at casual `931`/`469`/`462`/`50.38%`/`1.52` and onslaught `641`/`288`/`353`/`44.93%`/`1.68`, special `30` champions / `98` matches / `45.92%`, and a champion table whose 7 headers contain no `Level` column; `/players/1994750/matches` shows 4 rows, `#1283283871` as `Terminus` / `Ranked Siege` / `WIN`, and exactly 2 `Zhin` rows |
+| Standalone Playwright config | `npx playwright test --config=test/mcts-test-path.config.ts` starts both servers itself (`reuseExistingServer: true`) and exits `0`; a cold compile of a route can exceed the 30s default, so the spec sets a 120s timeout. Both servers' health was checked after the run |
 | Production API untouched | All tests target `127.0.0.1:3310` and `127.0.0.1:3110`; `NEXT_SERVER_API_URL` overrides the production default only in the test server process |
 
 ## Unproven
@@ -145,10 +288,15 @@ History route serves only `player_id`, `source:"mcts"`, `stats_eligible:false`, 
 | Loadout card and item stat panels | The MCTS shell path renders through `public/app/discovery-scoreboard.js`, which joins `matches[].fact.players[]` by `player_id` and renders the captured talent, card and item names; the React `components/match-result/items-loadouts-section.tsx` surface is not part of this path, so its champion card/talent/item stat panels are neither rendered nor asserted |
 | Champion names as visible text | Scoreboard renders champion names as icon `title` and `alt` attributes; tests assert those accessible labels, not body text |
 | Full map string in visible text | Scoreboard strips the `Ranked ` prefix and renders `Serpent Beach`; API body asserts `Ranked Serpent Beach` |
-| Visual screenshot review | The run rewrote `test/screenshots/mcts-profile.png` and `test/screenshots/mcts-match.png`; this pass verified the DOM text and metrics (dash inventory, per-row assertions), not the rendered pixels |
+| Visual screenshot review | The run rewrote `test/screenshots/mcts-profile.png`, `test/screenshots/mcts-match.png` and `test/screenshots/mcts-career-champions.png`; this pass verified the DOM text and metrics (dash inventory, per-row assertions), not the rendered pixels |
+| Career route in live wrapper mode | `GET /players/:id/mcts-profile` against `MCTS_TEST_API_UPSTREAM` passes the upstream body through `mapMctsProfileEnvelope`, whose presence-based field copying also accepts an already-flattened body; that live path was not exercised, only the captured one |
+| A second private account | Only `1994750` is captured; `mapMctsProfileEnvelope` is account-agnostic but every served key was reconciled against that one account |
 
 ## Register
 
-Test API: `scripts/mcts-test-api.mjs`; unit test: `scripts/mcts-test-api.test.mjs`; fixtures: `test/fixtures/mcts-captures.mjs`; spec: `test/mcts-test-path.spec.ts`; config: `test/mcts-test-path.config.ts`.
+Test API: `scripts/mcts-test-api.mjs`; unit test: `scripts/mcts-test-api.test.mjs`; fixtures: `test/fixtures/mcts-captures.mjs`
+and the career capture `test/fixtures/mcts-champstats-1994750.json` (287101 bytes, sha256
+`1cd79e887f8b0f3e3fedd3fcd47d8ebd149976f77d24bfca71c88a3ae00b5518`, read-only, never hand-edited); spec:
+`test/mcts-test-path.spec.ts`; config: `test/mcts-test-path.config.ts`.
 Capture repo: `Z:/NABI/Project/PaladinsCat-WatchCat`.
 No new dependencies; no package manifest changes; no production endpoint calls.
