@@ -10,6 +10,7 @@
  * refs: endpoint GET /players/{id}, GET /matches/{id}, GET /players/{id}/matches
  */
 import { createServer } from "node:http";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BAN_CAPTURE, MATCH_CAPTURE, PROFILE_CAPTURE, ROSTER_CAPTURE } from "../test/fixtures/mcts-captures.mjs";
@@ -21,6 +22,9 @@ const CONTRACT = `${CAPTURE}scoreboard_contract.rs`;
 const FIXTURE = `${CAPTURE}scoreboard_1283676580.json`;
 const API = "tools/mcts_wrapper/rust/src/api.rs";
 const RANKED_SIEGE_QUEUE_ID = 486;
+const TALENT_REFERENCE = "public/data/paladins-talent-reference.json";
+const CARD_REFERENCE = "public/data/paladins-card-reference.json";
+const ITEM_REFERENCE = "public/data/paladins-items-reference.json";
 
 const DATA_STATUS = Object.freeze({
   source: "mcts",
@@ -33,7 +37,7 @@ const PROFILE_SERVED = Object.freeze({
   "player.id": `${API}:1004`,
   "player.name": `${API}:1005`,
   "player.level": `${API}:1007`,
-  "player.avatar_id": `${API}:1008`,
+  "player.avatar_id": `${API}:1008 avatar item id, normalized by avatarItemId (a positive integer, or the trailing id of an avatar URL)`,
   "dataStatus.source": `${API}:703`,
   "dataStatus.stats_eligible": `${API}:704`,
   "dataStatus.authoritative": `${API}:705`,
@@ -118,7 +122,7 @@ const MATCH_SERVED = Object.freeze({
   "matches[].players[].source": `${CONTRACT}:91`,
   "matches[].players[].stats_eligible": `${CONTRACT}:92`,
   "matches[].players[].time_in_match": `${CONTRACT}:93`,
-  "matches[].players[].party": `${CONTRACT}:94`,
+  "matches[].players[].party": `derived: ${CONTRACT}:94 display field; first-seen 1-based ordinal of distinct positive party_id within task_force, from ${FIXTURE}:13-22`,
   "matches[].players[].win_status": `${CONTRACT}:95`,
   "matches[].players[].champion_name": `${FIXTURE}:13-22`,
   "matches[].players[].champion_id": `${FIXTURE}:13-22`,
@@ -142,6 +146,18 @@ const MATCH_SERVED = Object.freeze({
   "matches[].players[].talents[].talent_id": `${CONTRACT}:124`,
   "matches[].players[].talent_id": `${CONTRACT}:124`,
   "matches[].players[].healing_self": `${CONTRACT}:113`,
+  "matches[].fact.match_id": `${CONTRACT}:74`,
+  "matches[].fact.players[].player_id": `${CONTRACT}:90`,
+  "matches[].fact.players[].talents[].talent_id": `${CONTRACT}:124`,
+  "matches[].fact.players[].talents[].talent_name": `derived: ${TALENT_REFERENCE} entry.name looked up by the captured talents[0].talent_id, accepted only when entry.championId equals the captured champion_id`,
+  "matches[].fact.players[].talents[].icon_url": `derived: ${TALENT_REFERENCE} entry.iconUrl looked up by the same id and champion_id rule`,
+  "matches[].fact.players[].cards[].card_id": `${CONTRACT}:114-120`,
+  "matches[].fact.players[].cards[].card_level": `${CONTRACT}:114-120`,
+  "matches[].fact.players[].cards[].card_name": `derived: ${CARD_REFERENCE} entry.name looked up by the captured cards[].card_id, accepted only when entry.championId equals the captured champion_id`,
+  "matches[].fact.players[].items[].slot": `${CONTRACT}:125-130`,
+  "matches[].fact.players[].items[].item_id": `${CONTRACT}:125-130`,
+  "matches[].fact.players[].items[].item_level": `${CONTRACT}:125-130`,
+  "matches[].fact.players[].items[].item_name": `derived: ${ITEM_REFERENCE} entry.name looked up by the captured items[].item_id`,
   "matches[].bans[].ban_slot": `${FIXTURE}:3-10`,
   "matches[].bans[].match_id": `${FIXTURE}:3-10`,
   "matches[].bans[].champion_id": `${FIXTURE}:3-10`,
@@ -197,9 +213,8 @@ const MATCH_OMITTED = Object.freeze({
   "matches[].players[].kills_penta": "omitted: the capture fixture carries no penta-kill field",
   "matches[].players[].final_match_level": "omitted: the capture fixture carries no final level",
   "matches[].players[].afk_rate": "omitted: a computed rate, not a captured field",
-  "matches[].fact": "omitted: no captured loadout fact block exists",
-  "matches[].facts": "omitted: no captured loadout fact rows exist",
-  "matches[].loadouts": "omitted: no captured loadout block exists",
+  "matches[].facts": "omitted: the captured loadout is served once through matches[].fact.players; duplicating it here would double the same rows",
+  "matches[].loadouts": "omitted: the captured loadout is served once through matches[].fact.players; duplicating it here would double the same rows",
   "matches[].snapshots": "omitted: no captured rating snapshots exist",
   "matches[].rating_snapshots": "omitted: no captured rating snapshots exist",
   "matches[].ratingSnapshots": "omitted: no captured rating snapshots exist",
@@ -225,6 +240,70 @@ const PROVENANCE_ROUTES = Object.freeze({
 function positiveInteger(value) {
   const number = Number(value);
   return Number.isSafeInteger(number) && number > 0 ? number : null;
+}
+
+/**
+ * Load one checked-in reference table keyed by game id.
+ * Contract: reads `public/data` at module load; a missing or malformed file
+ * throws instead of serving an id with an invented label. No network access.
+ * refs: public/data/paladins-*-reference.json
+ * I/O types: `relativePath: string -> Map<number, object>`.
+ */
+function loadReferenceTable(relativePath) {
+  const rows = JSON.parse(readFileSync(new URL(`../${relativePath}`, import.meta.url), "utf8"));
+  return new Map(rows.map((row) => [Number(row.id), row]));
+}
+
+const TALENTS_BY_ID = loadReferenceTable(TALENT_REFERENCE);
+const CARDS_BY_ID = loadReferenceTable(CARD_REFERENCE);
+const ITEMS_BY_ID = loadReferenceTable(ITEM_REFERENCE);
+
+/**
+ * Resolve one reference row for a captured id, rejecting a champion mismatch.
+ * Contract: returns null for an unknown id, or when the reference row names a
+ * positive championId that contradicts the captured champion_id, so the caller
+ * keeps the captured id without a label it cannot prove.
+ * refs: public/data/paladins-{talent,card,item}-reference.json
+ * I/O types: `table: Map<number, object>, id: number, championId: number -> object | null`.
+ */
+function referenceEntry(table, id, championId) {
+  if (!Number.isSafeInteger(id) || id <= 0) return null;
+  const entry = table.get(id);
+  if (!entry) return null;
+  const entryChampion = Number(entry.championId);
+  if (Number.isSafeInteger(championId) && championId > 0
+    && Number.isSafeInteger(entryChampion) && entryChampion > 0 && entryChampion !== championId) return null;
+  return entry;
+}
+
+/**
+ * Derive each player's 1-based party ordinal inside its own task_force.
+ * Contract: distinct positive party_id values get consecutive ordinals in
+ * capture order; a repeated id on one team shares its ordinal; the same id on
+ * opposing teams is independent; null/0/missing ids get no ordinal. Pure — the
+ * captured rows are never mutated or reordered.
+ * refs: scoreboard_contract.rs:94 (display field), scoreboard_1283676580.json:13-22
+ * I/O types: `rows: object[] -> Map<number, number>` (player_id -> ordinal).
+ */
+export function derivePartyOrdinals(rows) {
+  const ordinals = new Map();
+  const ordinalByParty = new Map();
+  const nextOrdinalByTeam = new Map();
+  for (const row of rows) {
+    const playerId = positiveInteger(row.player_id);
+    const partyId = positiveInteger(row.party_id);
+    if (!playerId || !partyId) continue;
+    const team = String(row.task_force ?? "");
+    const key = `${team}:${partyId}`;
+    let ordinal = ordinalByParty.get(key);
+    if (ordinal === undefined) {
+      ordinal = (nextOrdinalByTeam.get(team) ?? 0) + 1;
+      nextOrdinalByTeam.set(team, ordinal);
+      ordinalByParty.set(key, ordinal);
+    }
+    ordinals.set(playerId, ordinal);
+  }
+  return ordinals;
 }
 
 function avatarItemId(value) {
@@ -297,6 +376,98 @@ function mapTalents(row) {
   return [];
 }
 
+/** First usable captured talent id: array entry first, scalar as the fallback. */
+function capturedTalentId(row) {
+  if (Array.isArray(row.talents)) {
+    const entry = row.talents.find((talent) => positiveInteger(talent?.talent_id));
+    if (entry) return entry.talent_id;
+  }
+  return row.talent_id;
+}
+
+/**
+ * Build one fact talent entry, resolving the name and icon from the reference.
+ * Contract: the captured id is always kept; an unknown id or a champion
+ * mismatch leaves the entry with the id only. A missing captured id yields null
+ * so the caller omits the entry instead of writing talent_id 0.
+ * refs: public/data/paladins-talent-reference.json, scoreboard_contract.rs:124
+ * I/O types: `row: object, championId: number -> { talent_id, talent_name?, icon_url? } | null`.
+ */
+function factTalent(row, championId) {
+  const talentId = positiveInteger(capturedTalentId(row));
+  if (!talentId) return null;
+  const talent = { talent_id: talentId };
+  const entry = referenceEntry(TALENTS_BY_ID, talentId, championId);
+  if (!entry) return talent;
+  if (typeof entry.name === "string" && entry.name.length) talent.talent_name = entry.name;
+  if (typeof entry.iconUrl === "string" && entry.iconUrl.length) talent.icon_url = entry.iconUrl;
+  return talent;
+}
+
+/**
+ * Build the fact card rows, preserving order, multiplicity and level 0.
+ * Contract: card_id/card_level are kept verbatim; card_name is added only from
+ * a champion-consistent reference row. The original player-level array is not
+ * modified.
+ * refs: public/data/paladins-card-reference.json, scoreboard_contract.rs:114-120
+ * I/O types: `row: object, championId: number -> object[]`.
+ */
+function factCards(row, championId) {
+  if (!Array.isArray(row.cards)) return [];
+  return row.cards.map((card) => {
+    const tuple = Array.isArray(card);
+    const cardId = positiveInteger(tuple ? card[0] : card.card_id);
+    const level = tuple ? card[1] : card.card_level;
+    const mapped = {};
+    if (cardId) mapped.card_id = cardId;
+    if (level !== undefined && level !== null && Number.isFinite(Number(level))) mapped.card_level = Number(level);
+    const entry = cardId ? referenceEntry(CARDS_BY_ID, cardId, championId) : null;
+    if (entry && typeof entry.name === "string" && entry.name.length) mapped.card_name = entry.name;
+    return mapped;
+  });
+}
+
+/**
+ * Build the fact item rows, deriving the slot from tuple position.
+ * Contract: slot is explicit when captured and otherwise the 1-based tuple
+ * position; item_id and item_level (including a genuine 0) are preserved;
+ * item_name is added only from a known reference row.
+ * refs: public/data/paladins-items-reference.json, scoreboard_contract.rs:125-130
+ * I/O types: `row: object -> object[]`.
+ */
+function factItems(row) {
+  if (!Array.isArray(row.items)) return [];
+  return row.items.map((item, index) => {
+    const tuple = Array.isArray(item);
+    const mapped = { slot: tuple ? index + 1 : Number(item.slot ?? index + 1) };
+    const itemId = positiveInteger(tuple ? item[0] : item.item_id);
+    const level = tuple ? item[1] : item.item_level;
+    if (itemId) mapped.item_id = itemId;
+    if (level !== undefined && level !== null && Number.isFinite(Number(level))) mapped.item_level = Number(level);
+    const entry = itemId ? ITEMS_BY_ID.get(itemId) : null;
+    if (entry && typeof entry.name === "string" && entry.name.length) mapped.item_name = entry.name;
+    return mapped;
+  });
+}
+
+/**
+ * Project one player's loadout into the matches[].fact.players shape.
+ * Contract: the row is resolved by player_id by the caller, so the projection
+ * never depends on array position; the player-level arrays stay untouched.
+ * refs: scoreboard_contract.rs:90,114-130
+ * I/O types: `player: { player_id }, row: object -> { player_id, talents, cards, items }`.
+ */
+function factPlayerFor(player, row) {
+  const championId = positiveInteger(row.champion_id);
+  const talent = factTalent(row, championId);
+  return {
+    player_id: player.player_id,
+    talents: talent ? [talent] : [],
+    cards: factCards(row, championId),
+    items: factItems(row),
+  };
+}
+
 function mapMatchPlayer(row) {
   const playerId = positiveInteger(row.player_id);
   if (!playerId) throw new Error("wrapper match row has no valid player id");
@@ -306,7 +477,7 @@ function mapMatchPlayer(row) {
   copyNumber(row, "task_force", player);
   for (const key of [
     "kills", "deaths", "assists", "damage_done_physical", "damage_taken", "damage_mitigated",
-    "healing", "gold_earned", "objective_assists", "kda", "time_in_match", "party", "party_id",
+    "healing", "gold_earned", "objective_assists", "kda", "time_in_match", "party_id",
   ]) copyNumber(row, key, player);
   if (typeof row.win_status === "string" && row.win_status.length) player.win_status = row.win_status;
   const cards = mapCards(row.cards);
@@ -322,15 +493,45 @@ function mapMatchPlayer(row) {
   return player;
 }
 
-function mapMatchEnvelope(envelope) {
+/**
+ * Map one wrapper match envelope into the served detail, deriving party
+ * ordinals and projecting the single canonical `fact` loadout block.
+ * Contract: players keep capture order; each fact row is resolved by player_id
+ * (a duplicate id makes the join ambiguous and throws); `fact` is the only
+ * loadout block served, `facts`/`loadouts` stay omitted.
+ * refs: scoreboard_contract.rs:74-130, public/data/paladins-*-reference.json
+ * I/O types: `envelope: { match, players, bans } -> { matches: [detail], dataStatus, provenance }`.
+ */
+export function mapMatchEnvelope(envelope) {
   if (!envelope?.match || typeof envelope.match !== "object") throw new Error("wrapper match envelope has no match object");
   if (!Array.isArray(envelope.players)) throw new Error("wrapper match envelope has no players array");
   if (!Array.isArray(envelope.bans)) throw new Error("wrapper match envelope has no bans array");
+  const rows = envelope.players;
+  const rowsByPlayerId = new Map();
+  for (const row of rows) {
+    const playerId = positiveInteger(row.player_id);
+    if (!playerId) throw new Error("wrapper match row has no valid player id");
+    if (rowsByPlayerId.has(playerId)) {
+      throw new Error(`duplicate player_id ${playerId} makes the loadout join ambiguous`);
+    }
+    rowsByPlayerId.set(playerId, row);
+  }
+  const ordinals = derivePartyOrdinals(rows);
+  const players = rows.map((row) => {
+    const player = mapMatchPlayer(row);
+    const ordinal = ordinals.get(player.player_id);
+    if (ordinal !== undefined) player.party = ordinal;
+    return player;
+  });
   return {
     matches: [{
       match: mapMatchHeader(envelope.match),
-      players: envelope.players.map(mapMatchPlayer),
+      players,
       bans: envelope.bans.map((ban) => ({ ...ban })),
+      fact: {
+        match_id: positiveInteger(envelope.match.match_id),
+        players: players.map((player) => factPlayerFor(player, rowsByPlayerId.get(player.player_id))),
+      },
     }],
     dataStatus: { ...DATA_STATUS },
     provenance: { served: MATCH_SERVED, omitted: MATCH_OMITTED },

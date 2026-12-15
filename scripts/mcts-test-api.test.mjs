@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { decodePlayerProfileResponse } from "../lib/player-profile-response.ts";
-import { createMctsTestApiServer } from "../scripts/mcts-test-api.mjs";
+import { createMctsTestApiServer, derivePartyOrdinals, mapMatchEnvelope } from "../scripts/mcts-test-api.mjs";
 
 let server;
 let base;
@@ -86,7 +86,7 @@ test("the captured match header and roster values are served byte-for-byte", asy
   assert.equal(kinessa.objective_assists, 4);
   assert.equal(kinessa.kda, 6.67);
   assert.equal(kinessa.time_in_match, 1035);
-  assert.equal(kinessa.party, 0);
+  assert.equal("party" in kinessa, false);
   assert.equal(kinessa.win_status, "Winner");
   assert.deepEqual(kinessa.cards[0], { card_id: 11809, card_level: 2 });
   assert.deepEqual(kinessa.items[0], { slot: 1, item_id: 12010, item_level: 1 });
@@ -100,13 +100,109 @@ test("the captured match header and roster values are served byte-for-byte", asy
   assert.equal("limited" in detail.match, false);
 });
 
+test("party ordinals are first-seen distinct party_id within each task force", async () => {
+  const { body } = await get("/matches/1283676580");
+  const parties = Object.fromEntries(body.matches[0].players.map((player) => [player.champion_name, player.party ?? null]));
+  assert.deepEqual(parties, {
+    Vora: 1, Furia: 2, Kinessa: null, Terminus: null, Khan: 3,
+    Jenos: 1, Lian: 2, Androxus: null, Yagorath: 3, Inara: 4,
+  });
+});
+
+test("a repeated party_id shares one ordinal and opposing teams never collide", () => {
+  const rows = [
+    { player_id: 1, task_force: 1, party_id: 77 },
+    { player_id: 2, task_force: 1, party_id: 77 },
+    { player_id: 3, task_force: 1, party_id: 88 },
+    { player_id: 4, task_force: 1, party_id: 0 },
+    { player_id: 5, task_force: 2, party_id: 77 },
+  ];
+  assert.deepEqual(Object.fromEntries(derivePartyOrdinals(rows)), { 1: 1, 2: 1, 3: 2, 5: 1 });
+});
+
+test("the fact projection resolves the captured talent name and icon", async () => {
+  const { body } = await get("/matches/1283676580");
+  const vora = body.matches[0].fact.players.find((player) => player.player_id === 100001);
+  assert.deepEqual(vora.talents, [{
+    talent_id: 25572,
+    talent_name: "Unyielding Pressure",
+    icon_url: "/images/champions/Talent Vora Unyielding Pressure.avif",
+  }]);
+});
+
+test("the fact projection resolves card and item names and keeps a genuine level zero", async () => {
+  const { body } = await get("/matches/1283676580");
+  const vora = body.matches[0].fact.players.find((player) => player.player_id === 100001);
+  assert.deepEqual(vora.cards[0], { card_id: 25573, card_level: 2, card_name: "A Broken Path" });
+  assert.deepEqual(vora.items[0], { slot: 1, item_id: 12010, item_level: 2, item_name: "Life Rip" });
+  assert.deepEqual(vora.items[3], { slot: 4, item_id: 13229, item_level: 0, item_name: "Haven" });
+});
+
+test("the loadout join follows player_id even when the roster order changes", () => {
+  const detail = mapMatchEnvelope({
+    match: { match_id: 7 },
+    players: [
+      { player_id: 22, champion_id: 2491, task_force: 1, talent_id: 23394 },
+      { player_id: 11, champion_id: 2536, task_force: 1, talent_id: 25572 },
+    ],
+    bans: [],
+  }).matches[0];
+  assert.deepEqual(
+    detail.fact.players.map((player) => [player.player_id, player.talents[0].talent_name]),
+    [[22, "Cherish"], [11, "Unyielding Pressure"]],
+  );
+});
+
+test("unknown or champion-inconsistent reference ids keep the captured id without a label", () => {
+  const detail = mapMatchEnvelope({
+    match: { match_id: 8 },
+    players: [
+      { player_id: 31, champion_id: 2536, talent_id: 16456, cards: [[999999, 1]], items: [[999999, 2]] },
+      { player_id: 32, champion_id: 9999, talent_id: 25572 },
+    ],
+    bans: [],
+  }).matches[0];
+  assert.deepEqual(detail.fact.players, [
+    {
+      player_id: 31,
+      talents: [{ talent_id: 16456 }],
+      cards: [{ card_id: 999999, card_level: 1 }],
+      items: [{ slot: 1, item_id: 999999, item_level: 2 }],
+    },
+    { player_id: 32, talents: [{ talent_id: 25572 }], cards: [], items: [] },
+  ]);
+});
+
+test("a player with no captured talent id carries no talent entry", () => {
+  const detail = mapMatchEnvelope({
+    match: { match_id: 9 },
+    players: [{ player_id: 41, champion_id: 2536 }],
+    bans: [],
+  }).matches[0];
+  assert.deepEqual(detail.fact.players[0], { player_id: 41, talents: [], cards: [], items: [] });
+});
+
+test("the fact block is served once and the duplicate loadout blocks stay omitted", async () => {
+  const { body } = await get("/matches/1283676580");
+  assert.equal("matches[].fact" in body.provenance.omitted, false);
+  assert.match(body.provenance.omitted["matches[].facts"], /matches\[\]\.fact\.players/);
+});
+
+test("the provenance route agrees with both served field maps in both directions", async () => {
+  const { body: index } = await get("/_mcts/provenance");
+  const match = await get("/matches/1283676580");
+  const profile = await get("/players/16706730");
+  assert.deepEqual(index.routes["GET /matches/:id"], match.body.provenance);
+  assert.deepEqual(index.routes["GET /players/:id"], profile.body.provenance);
+});
+
 test("every served non-null field names a capture file and line", async () => {
   for (const route of ["/players/16706730", "/matches/1283676580"]) {
     const { body } = await get(route);
     for (const leaf of collectLeaves(body)) {
       const source = body.provenance?.served?.[leaf.path];
       assert.ok(source, `${route}: no provenance for ${leaf.path}`);
-      assert.match(source, /(\.rs|\.json):\d/, `${route}: ${leaf.path} -> ${source}`);
+      assert.match(source, /^(derived:|.*\.(rs|json):\d)/, `${route}: ${leaf.path} -> ${source}`);
     }
   }
 });
