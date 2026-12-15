@@ -20,6 +20,7 @@ const CAPTURE = "tools/mcts_wrapper/rust/tests/";
 const CONTRACT = `${CAPTURE}scoreboard_contract.rs`;
 const FIXTURE = `${CAPTURE}scoreboard_1283676580.json`;
 const API = "tools/mcts_wrapper/rust/src/api.rs";
+const RANKED_SIEGE_QUEUE_ID = 486;
 
 const DATA_STATUS = Object.freeze({
   source: "mcts",
@@ -112,6 +113,7 @@ const MATCH_SERVED = Object.freeze({
   "matches[].match.team1_score": `${CONTRACT}:83`,
   "matches[].match.team2_score": `${CONTRACT}:84`,
   "matches[].match.queue_name": `${CONTRACT}:54`,
+  "matches[].match.is_ranked": `derived: captured queue_id 486 = Ranked Siege (${CONTRACT}:77; frontend taxonomy lib/api-client.ts:2041)`,
   "matches[].players[].player_id": `${CONTRACT}:90`,
   "matches[].players[].source": `${CONTRACT}:91`,
   "matches[].players[].stats_eligible": `${CONTRACT}:92`,
@@ -151,7 +153,6 @@ const MATCH_SERVED = Object.freeze({
 });
 
 const MATCH_OMITTED = Object.freeze({
-  "matches[].match.is_ranked": "omitted: a backend queue verdict; no MCTS field carries it",
   "matches[].match.recovered": "omitted: a backend recovery verdict; no MCTS field carries it",
   "matches[].match.broken": "omitted: a backend quality verdict; no MCTS field carries it",
   "matches[].match.private": "omitted: a backend visibility verdict; no MCTS field carries it",
@@ -268,6 +269,7 @@ function mapMatchHeader(match) {
   if (typeof match.region === "string" && match.region.length) header.region = match.region;
   copyNumber(match, "queue_id", header);
   if (typeof match.queue_name === "string" && match.queue_name.length) header.queue_name = match.queue_name;
+  if (header.queue_id === RANKED_SIEGE_QUEUE_ID) header.is_ranked = true;
   copyNumber(match, "duration_seconds", header);
   copyNumber(match, "team1_score", header);
   copyNumber(match, "team2_score", header);

@@ -93,7 +93,7 @@ test("the captured match header and roster values are served byte-for-byte", asy
   assert.deepEqual(kinessa.talents, [{ talent_id: 16456 }]);
   assert.ok(detail.players.every((player) => player.healing_self === null));
   assert.ok(detail.players.slice(5).every((player) => player.win_status === "Loser"));
-  assert.equal("is_ranked" in detail.match, false);
+  assert.equal(detail.match.is_ranked, true);
   assert.equal("recovered" in detail.match, false);
   assert.equal("broken" in detail.match, false);
   assert.equal("private" in detail.match, false);

@@ -84,6 +84,7 @@ test("the MCTS match page renders the captured map, id, roster and team 1 winner
   await expect(teamTwo).toBeVisible();
   await expect(teamOne).toContainText(/Victory|Win/i);
   await expect(teamTwo).toContainText(/Defeat|Loss/i);
+  await expect(page.locator("#browser-scoreboard .status-tag.ranked")).toHaveText("Ranked");
   expect(pageErrors).toEqual([]);
 
   const path = resolve(screenshotDir, "mcts-match.png");
