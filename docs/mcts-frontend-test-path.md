@@ -32,6 +32,47 @@ Next dev registers `.next-mcts` in `next-env.d.ts` and `tsconfig.json`; restore 
 On Windows, check ports `3310` and `3110` after a Playwright run and terminate any surviving node child process.
 Render path: the two pages are the shell views rendered by `public/app/discovery-player-details.js` (profile) and `public/app/discovery-scoreboard.js` (match, which joins `matches[].fact.players[]` by stringified `player_id` and draws the party badge and talent link); the React match-detail surface is not on this path.
 
+## Relay lane (dev-only live data)
+
+`scripts/mcts-relay-lane.mjs` serves the same four routes from the VPS relay's single `POST /v1/call` operation
+surface, so a local `next dev` reads live MCTS data through `NEXT_SERVER_API_URL` with no bespoke fetch in any React
+component. Route surface, status codes and error shapes are this fixture lane's: the two lanes are drop-in
+interchangeable, and `/players/:id` stays a `404` miss, so the existing `/players/{id}` → `/players/{id}/mcts-profile`
+fallback fires untouched.
+
+| Env var | Default | Meaning |
+| --- | --- | --- |
+| `MCTS_RELAY_URL` | `http://100.121.67.9:3015` | Relay base URL; an unparseable value stops the lane at start |
+| `PORT` | `3311` | Loopback port the lane binds |
+
+```
+node scripts/mcts-relay-lane.mjs
+NEXT_SERVER_API_URL=http://127.0.0.1:3311 npx next dev
+```
+
+The lane binds `127.0.0.1` only and logs the resolved relay URL and port on start. It is **dev-only and
+unauthenticated on loopback**: it adds no authentication of its own, so it must never be bound to a non-loopback
+interface, and the relay it reads stays on the tailnet interface — the relay is never exposed publicly. Run the
+fixture lane and this lane on separate ports (`MCTS_TEST_API_PORT=3310`, `PORT=3311`) and one dev server at a time, or
+give the second its own `NEXT_DIST_DIR` as above.
+
+| Route | Relay operation | Served |
+| --- | --- | --- |
+| `GET /health` | `GET /health` | `{status:"ok", source:"mcts-relay", relay, lines:{mcts:{state, healthy, stopReason, activeIdentities}}, relayHealth}`; `503` with `source:"mcts-relay"` when the relay is unreachable or its MCTS line is not healthy — never a fake `ok` |
+| `GET /players/:id/mcts-profile` | `mcts.player.profile` | the operation's `result` object, unchanged |
+| `GET /players/:id/matches` | `mcts.player.matches` | `{rows:[...]}` — the operation's raw row array in the typed envelope the frontend mapper requires |
+| `GET /matches/:id` | `mcts.match.detail` | the operation's `result` object (the wrapper match envelope), unchanged |
+| `GET /players/:id` | none | `404`, the fallback trigger |
+| `GET /auth/me` | none | `401 {error:"not authenticated"}` |
+
+Relay error mapping, with the operation named in every error body: `VALIDATION_ERROR` → `400`,
+`RELAY_OPERATION_FAILED` → `502`, `RELAY_NOT_READY` → `503`, an unrecognised code → `502`, and a network failure or
+the 15 s per-call timeout → `504` carrying the underlying reason. A route id is validated before any relay call
+(`0`, a negative, a non-numeric or a padded id is a `400` naming the offending value). **There is no fixture
+fallback**: a broken relay half answers a 5xx instead of quietly serving captured rows.
+
+Unit test: `node --test scripts/mcts-relay-lane.test.mjs` (stub relay on an ephemeral loopback port; no network).
+
 ## Captured data
 
 Match: `1283676580`, `Ranked Serpent Beach`, `NA`, queue `486` `Ranked Siege`, duration `1026`, entry `2026-12-12T22:05:55Z`, winner team `1`, score `4` to `3`, ten players, eight bans.
