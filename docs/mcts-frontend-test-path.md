@@ -1,5 +1,25 @@
 # MCTS-only frontend test path
 
+## Canonical sources
+
+This document records how the test path realises the wiki contract; it defines no new mapping. The authority is the wiki,
+cited here rather than restated:
+
+- `paladinscat-wiki/documents/04-game-data/queue-ids.md` is the canonical queue-ID registry, 74 entries, "open-ended and
+  non-exhaustive — do not hardcode a total count" (`:24`, `:43`). Its taxonomy table (`:28-34`: Ranked Siege `486` only,
+  Siege casual `424`, TDM `469`, Onslaught `452`, Special) is the taxonomy the scope bar implements. Authority for queue
+  names and scopes.
+- `paladinscat-wiki/documents/06-reference/routes/mcts-private-player-history.md` §"Rendering contract — private profile
+  page" (`:220`), rules `:224-228`, is the authority for behaviour: queue ids resolved through that registry with the
+  frontend copy `PRIVATE_QUEUES` and ids absent from the registry rendered `Queue #<id>` with no guessed name (`:224`); the
+  `?scope=` segment offered only for scopes present (`:225`); `mcts_player_champion_stats` unique on
+  `(player_id, queue_id, champion_id)` so a champion appears at most once per scope (`:226`); a `Queues` breakdown table on
+  Stats and inside Champion Stats (`:227`); win rate always recomputed (`:228`). The level curve sits at `:53`.
+- `paladinscat-wiki/documents/06-reference/routes/mcts-player-profile.md:121-126` is the `DATA_SET` table mapping plus the
+  inherited rule "counters verbatim; rates derived at read time (`games`, `win_rate`, `kda` in route SQL)".
+
+Every number below measures the captured fixture and serves as evidence for that contract, not as a replacement for it.
+
 ## Start and run
 
 Fixture API: `node scripts/mcts-test-api.mjs` binds `127.0.0.1:${MCTS_TEST_API_PORT:-3310}`.
@@ -169,7 +189,7 @@ every non-null served leaf outside `metadata` to be explained and forbids a path
 | `games` | derived | `wins + losses`; see the deviation note below |
 | `win_rate` | absent (derived by the renderer) | `wins / (wins + losses)`, computed by `recordWinRate` in the renderer; no stored or served rate |
 | `kda` | absent (derived by the renderer) | `(kills + assists/2) / max(deaths,1)`, `privateKda`; see the divergence note |
-| `queue_name` | absent | No label exists for the 7 unmapped ids (below); every other name comes from `PRIVATE_QUEUES`, never from the body |
+| `queue_name` | absent | No label exists for the 7 ids absent from the canonical registry (below); every other name comes from `PRIVATE_QUEUES`, never from the body |
 | `champions[].xp`, `champions[].level` | absent | No `player_champions` row exists for an MCTS-only account; mastery must read as unavailable, never `0` |
 | `matches[].champion_resolved_id` | absent | Not in the captured match body (see `mcts_player_match.champion_id` + the joined name) |
 | `champion_catalog` | absent | The capture's catalogue copy duplicates `public/data` reference tables |
@@ -179,7 +199,7 @@ Genuine zeros are data, not absences: 22 of the 33 captured counters are `0` in 
 `spree_*`), and each is served as `0`. Captured uint32 wrap-arounds are served as captured, e.g. Androxus/452
 `kills_wild_juggernaut = 4294966766` — never "cleaned up", because correcting it would be fabrication.
 
-### Queue taxonomy: 12 mapped, 7 fallback
+### Queue taxonomy: 12 registry-named, 7 registry-absent
 
 `privateQueueInfo` (`:505`) reads `PRIVATE_QUEUES` only and ignores any served name; an unknown id becomes `Queue #<id>` with
 scope `special`.
@@ -190,12 +210,13 @@ scope `special`.
 | casual | `424` `Casual Siege` | 58 | 12254 |
 | onslaught | `452` `Casual Onslaught` | 56 | 4348 |
 | tdm | `469` `Team Deathmatch` | 55 | 2267 |
-| special (mapped) | `423`, `430`, `431`, `433`, `458`, `480`, `10332`, `10362` | 15 | 15 |
-| special (fallback) | `481` (13), `10279` (17), `10325` (14), `10336` (3), `10307`, `10342`, `10343` (1 each) | 50 | 50 |
+| special (named) | `423`, `430`, `431`, `433`, `458`, `480`, `10332`, `10362` | 15 | 15 |
+| special (registry-absent) | `481` (13), `10279` (17), `10325` (14), `10336` (3), `10307`, `10342`, `10343` (1 each) | 50 | 50 |
 
-That is 19 distinct queue ids: 12 mapped (211 rows) and 7 unmapped (50 rows). The 7 unmapped ids are the documented fallback —
-they render as `Queue #481` … `Queue #10343` under the `Special` tab, with every one of their 50 rows preserved. No name is
-invented for them, and no `queue_name` is served on any row for that reason.
+That is 19 distinct queue ids: 12 named by `PRIVATE_QUEUES` (211 rows) and 7 absent from the canonical registry (50 rows).
+The 7 registry-absent ids are the documented fallback — they render as `Queue #481` … `Queue #10343` under the `Special` tab,
+with every one of their 50 rows preserved. No name is invented for them, and no `queue_name` is served on any row for that
+reason.
 
 ### Mastery and the matches tab
 
@@ -230,7 +251,7 @@ counters reads `1.99` / `1.91` / `2.08` / `2.09` — a different number for the 
 
 Deeper match history (the capture keeps a 500-row window ordered `entry_datetime DESC`, only 4 rows exist for this account),
 mastery for accounts the public pipeline has seen (`player_champions.xp` → a real level column), and per-queue coverage for
-the 7 unmapped ids once the wiki queue taxonomy gains labels for them. None of these can be filled from the current capture,
+the 7 registry-absent ids once the canonical registry gains labels for them. None of these can be filled from the current capture,
 and the route serves no placeholder for them.
 
 ## Cross-checked against an independent MCTS implementation
@@ -301,17 +322,42 @@ not a verification failure. Because the reference exposes no per-mode champion a
 made anywhere**: the 57/59 agreement above is all-mode only. The reference's profile win rate (`Ranked 63.8%`) is a ranked
 win rate, not a share of games; our ranked scope is `57` games (`0.30%`).
 
-### `Queue #<id>` is a data gap, not a renderer gap
+### `Queue #<id>` is a registry gap, not a renderer gap
 
 A read-only probe of the production schema (11 candidate sources, artifact `mcts-queue-catalog.json`) found
-`public.queue_types.queue_name` to be the **only** name-bearing queue column in the entire schema: 1,631 public tables carry
+`public.queue_types.queue_name` to be the only name-bearing queue column in the entire schema: 1,631 public tables carry
 `queue_id`-style columns, `matches` and `mcts_player_match` carry no name column, and there is no queue view. It holds 30
-rows and names **7** of our 19 queue ids — `424`, `452`, `458`, `469`, `486`, `10332`, `10362`. The other **12** — `423`,
-`430`, `431`, `433`, `480`, `481`, `10279`, `10307`, `10325`, `10336`, `10342`, `10343` — have **no name anywhere**: no
+rows and names 7 of our 19 queue ids — `424`, `452`, `458`, `469`, `486`, `10332`, `10362`. The other 12 carry no
 `queue_types` row, no `player_match_history_entries.raw_data->>'Queue'` label (0 pmh rows for those ids), no
-`special_matches.raw_match->>'Queue'`, and no seed `INSERT` in `migrations/`. All 7 ids the renderer falls back on sit inside
-that 12, so `Queue #<id>` renders a missing label rather than losing data. One cosmetic naming divergence is recorded and
-left alone: `458` is stored as `Custom - Brightmarsh` while `PRIVATE_QUEUES` reads `Custom Siege — Brightmarsh`.
+`special_matches.raw_match->>'Queue'` and no seed `INSERT` in `migrations/`. The database is not the authority on names, so
+those 12 split:
+
+- 5 of the 12 are named by the canonical registry and by its frontend copy `PRIVATE_QUEUES`: `423`
+  `Custom_Siege_Stone_Keep`, `430` `Custom_Siege_Timber_Mill`, `431` `Custom_Siege_Fish_Market`, `433`
+  `Custom_Siege_Frog_Isle`, `480` `Custom_Team_Deathmatch_Throne`. They render named under Special, as
+  `Custom Siege — Stone Keep` and `Custom TDM — Throne`.
+- 7 are absent from the registry itself — `481`, `10279`, `10307`, `10325`, `10336`, `10342`, `10343` — and therefore also
+  from the frontend copy and from the database. Those 7, and only those, render `Queue #<id>`, exactly as the rendering
+  contract requires (`mcts-private-player-history.md:224`). The claim is "absent from the canonical registry", never "no
+  name anywhere".
+
+One cosmetic naming divergence is recorded and left alone: `458` is stored as `Custom - Brightmarsh` while `PRIVATE_QUEUES`
+reads `Custom Siege — Brightmarsh`.
+
+### Registry versus frontend copy: a known 3-entry drift
+
+The registry holds 74 queue ids; `PRIVATE_QUEUES` (`public/app/discovery-player-details.js:504`) holds 71. The difference is
+exactly three registry-only ids: `435` `Perf_Capture_Map`, `436` `Tencent_Alpha_Test_Queue_Coop` and `445` `Live_Test_Maps`.
+No `PRIVATE_QUEUES` entry is missing from the registry, verified in both directions. None of the three occurs in the fixture,
+so nothing renders differently today. Syncing `PRIVATE_QUEUES` is outside this path's scope and stays with whoever owns the
+map.
+
+### Account level is curve-derived
+
+The canonical curve is `level = 1 + floor((sqrt(9 + xp/2500) - 3)/2)`, cap 999
+(`mcts-private-player-history.md:53`). The fixture's `xp_level` `1503414192` yields
+`sqrt(9 + 1503414192/2500) = sqrt(601374.6768) = 775.4835…`, so `1 + floor((775.4835… - 3)/2) = 1 + 386 = 387`, which is
+the level the page renders: the hero level comes from the curve, not from the raw `xp_level`.
 
 ### Match-history depth is a dataset property
 
@@ -347,7 +393,7 @@ History route serves only `player_id`, `source:"mcts"`, `stats_eligible:false`, 
 | Genuine zeros survive | Unit test asserts Androxus/424 `wins 469`, `losses 462`, `kills 9733`, `deaths 8562`, `assists 6598`, `minion_kills 3131`, `games 931`, plus `building_kills === 0` present on the same row |
 | No served rate | Unit test asserts every career row satisfies `games === wins + losses` and carries neither `win_rate` nor `kda`; the omitted map explains both as renderer-derived |
 | Both KDA formulas pinned | Unit test sums the served Androxus counters (`19782` kills, `16524` deaths, `13134` assists) and asserts the renderer's half-assist formula yields `1.59` while the backend's full-assist formula yields `1.99`, and that no career row carries `kda` |
-| Queue taxonomy | Unit test asserts 19 distinct queue ids, the named scopes (`424` 58 rows/12254 games, `452` 56/4348, `469` 55/2267, `486` 27/57), 56 multi-queue champions, and all 50 rows of the 7 unmapped ids with no `queue_name` anywhere |
+| Queue taxonomy | Unit test asserts 19 distinct queue ids, the named scopes (`424` 58 rows/12254 games, `452` 56/4348, `469` 55/2267, `486` 27/57), 56 multi-queue champions, and all 50 rows of the 7 registry-absent ids with no `queue_name` field on any row |
 | Mastery stays unavailable | Unit test asserts each of the 59 `champions[]` rows has exactly `champion_id` and `champion_name`, that `mastery` reads `{status:"absent",rows:[],reason:"account is MCTS-only; no player_champions row"}`, and that `champions[].xp`/`level` are in the omitted map |
 | Career provenance walker | Unit test walks every non-null leaf of the career body outside `metadata` (68 distinct paths), requires each to map to a `mcts_player`/`mcts_player_champion_stats`/`mcts_player_match`/`champions:`/`derived:`/`absent:` string, and asserts no path is both served and omitted |
 | Private id routing | Unit test asserts `GET /players/1994750` → `404` and `GET /players/1994750/mcts-profile` → `200` with identity at the root, while `GET /players/16706730` stays `200` |

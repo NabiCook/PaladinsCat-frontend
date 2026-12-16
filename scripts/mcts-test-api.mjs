@@ -342,8 +342,9 @@ const CHAMPION_NAME_JOIN =
   "derived: champion_name = champions:name where champions:id = COALESCE(champion_resolved_id,champion_id)";
 
 const UNMAPPED_QUEUE_REASON =
-  `absent: queue names for ${MCTS_UNMAPPED_QUEUE_IDS.join(", ")} — no label in PRIVATE_QUEUES; ` +
-  "renders Queue #<id>/special";
+  `absent: queue names for ${MCTS_UNMAPPED_QUEUE_IDS.join(", ")} — absent from the canonical registry ` +
+  "paladinscat-wiki/documents/04-game-data/queue-ids.md and therefore from the frontend copy PRIVATE_QUEUES; " +
+  "the renderer shows Queue #<id>, and a name is never guessed";
 
 function identitySource(field) {
   return `mcts_player:${field}; migration=290_mcts_player_identity.sql; player_id=${MCTS_PROFILE_CAPTURE_ID}; key=player_id`;

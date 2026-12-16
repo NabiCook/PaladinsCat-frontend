@@ -456,6 +456,11 @@ test("the seven unmapped queues keep all fifty rows and invent no name", async (
   }
   assert.match(body.provenance.omitted["champion_stats[].queue_name"], /PRIVATE_QUEUES/);
   assert.match(body.provenance.omitted["champion_stats[].queue_name"], /481, 10279, 10307, 10325, 10336, 10342, 10343/);
+  assert.match(
+    body.provenance.omitted["champion_stats[].queue_name"],
+    /paladinscat-wiki\/documents\/04-game-data\/queue-ids\.md/,
+  );
+  assert.match(body.provenance.omitted["champion_stats[].queue_name"], /never guessed/);
 });
 
 test("the four imported matches are served verbatim and attributed", async () => {
