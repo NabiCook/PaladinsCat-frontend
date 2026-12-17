@@ -360,6 +360,32 @@ test("a genuine public miss is a 404 with its own reason", async () => {
   assert.equal(body.reason, "public_profile_missing");
 });
 
+/** Both live relay wordings of the same source privacy refusal. */
+const LIVE_PRIVACY_REFUSALS = [
+  "private or redacted gamer tag",
+  "private privacy flag",
+];
+
+for (const text of LIVE_PRIVACY_REFUSALS) {
+  test(`a privacy refusal (${text}) answers 404 source_private_profile on /players/:id`, async () => {
+    const stub = await startStubRelay(relayRefusing(502, "RELAY_OPERATION_FAILED", text));
+    const { base } = await startLane(stub.url);
+    const { status, body } = await request(base, `/players/${PLAYER_ID}`);
+    assert.deepEqual({ status, reason: body.reason }, { status: 404, reason: "source_private_profile" });
+  });
+
+  test(`a privacy refusal (${text}) answers 502 career_unavailable on /players/:id/mcts-profile`, async () => {
+    const stub = await startStubRelay(relayRefusing(502, "RELAY_OPERATION_FAILED", text));
+    const { base } = await startLane(stub.url);
+    const { status, body } = await request(base, `/players/${PLAYER_ID}/mcts-profile`);
+    assert.deepEqual({ status, error: body.error, reason: body.reason }, {
+      status: 502,
+      error: "career_unavailable",
+      reason: "source_private_profile",
+    });
+  });
+}
+
 test("an unprojectable public profile is a 502, not an invented identity", async () => {
   const stub = await startStubRelay(relayAnswering({ name: "relayName" }));
   const { base } = await startLane(stub.url);
@@ -496,10 +522,22 @@ test("provenance reports the last call without ids, tokens or bodies", async () 
   await request(base, `/players/${PLAYER_ID}`);
   const { status, body } = await request(base, "/_mcts/provenance");
   assert.equal(status, 200);
-  assert.deepEqual(Object.keys(body).sort(), ["cached", "coverage", "operation", "requestId", "retrievedAt", "source"]);
+  assert.deepEqual(Object.keys(body).sort(), ["cached", "coverage", "operation", "relay", "requestId", "retrievedAt", "source"]);
   assert.equal(body.source, "mcts-relay");
+  assert.equal(body.relay, stub.url);
   assert.equal(body.operation, "mcts.player.profile");
   assert.equal(JSON.stringify(body).includes("relayName"), false);
+});
+
+test("provenance carries the configured relay base url and no fixture path", async () => {
+  const stub = await startStubRelay(relayAnswering(profilePayload()));
+  const { base } = await startLane(stub.url);
+  await request(base, `/players/${PLAYER_ID}`);
+  const { status, body } = await request(base, "/_mcts/provenance");
+  assert.equal(status, 200);
+  assert.equal(body.relay, stub.url);
+  assert.equal(JSON.stringify(body).includes("http://127.0.0.1:3310"), false);
+  assert.equal(JSON.stringify(body).includes("mcts-fixture"), false);
 });
 
 test("every data answer forbids browser caching", async () => {
@@ -608,6 +646,17 @@ test("a zero match id is refused before any relay call", async () => {
   assert.equal(status, 400);
   assert.equal(body.operation, "mcts.match.detail");
   assert.deepEqual(stub.calls, []);
+});
+
+test("a non-numeric match id is an unknown route, never parsed as a match id", async () => {
+  const stub = await startStubRelay(relayAnswering(matchPayload()));
+  const { base } = await startLane(stub.url);
+  const { status, body } = await request(base, "/matches/overview");
+  assert.deepEqual({ status, body, calls: stub.calls.length }, {
+    status: 404,
+    body: { error: "not found" },
+    calls: 0,
+  });
 });
 
 test("a relay VALIDATION_ERROR becomes a 400 naming the operation", async () => {

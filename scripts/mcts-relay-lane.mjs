@@ -111,7 +111,15 @@ const ROUTE_ID = /^[1-9]\d{0,11}$/;
 const PROFILE_ROUTE = /^\/players\/([^/]+)\/mcts-profile$/;
 const HISTORY_ROUTE = /^\/players\/([^/]+)\/matches$/;
 const PUBLIC_PROFILE_ROUTE = /^\/players\/([^/]+)$/;
-const MATCH_ROUTE = /^\/matches\/([^/]+)$/;
+/**
+ * The match-id route accepts a numeric segment only. A non-numeric segment
+ * (`/matches/overview`) is not an id route at all, so it falls through to the
+ * lane's unknown-route 404 instead of being parsed as a match id; a numeric
+ * segment still goes through `routeId`'s positive-id grammar and a `0` stays a
+ * `400 VALIDATION_ERROR`.
+ * refs: scripts/mcts-relay-lane.mjs MATCH_ROUTE / routeId; `/matches/overview`
+ */
+const MATCH_ROUTE = /^\/matches\/(\d+)$/;
 
 /** A refused request, already resolved to the status and body to serve. */
 class RelayFailure extends Error {
@@ -143,12 +151,22 @@ function malformed(error, extra = {}) {
 }
 
 /**
+ * The relay alternates the wording of one source privacy refusal per read:
+ * live it answered `502 {"error":"private or redacted gamer tag",
+ * "errorCode":"RELAY_OPERATION_FAILED"}` for player 1994750 and also served a
+ * text containing `privacy` (e.g. `"private privacy flag"`) for the same
+ * account. Both are the same refusal, so all three markers classify alike.
+ * refs: observed live for player id 1994750 as `502 "private or redacted gamer
+ *       tag"` and `502 "private privacy flag"`; relay source refusal text
+ */
+const PRIVACY_REFUSAL = /privacy|private|redacted gamer tag/i;
+
+/**
  * A privacy refusal is the source saying "this account is private"; it is not a
  * public miss and it is never converted into data.
- * refs: observed live for player id 1994750 as `502 "private privacy flag"`
  */
 function isPrivacyRefusal(envelope) {
-  return /privacy/i.test(String(envelope?.error ?? ""));
+  return PRIVACY_REFUSAL.test(String(envelope?.error ?? ""));
 }
 
 /**
@@ -640,6 +658,7 @@ function createLaneRuntime(options) {
   function summary(operation, entry, coverage, cached) {
     return {
       source: "mcts-relay",
+      relay: relayUrl,
       operation,
       requestId: entry.requestId,
       retrievedAt: entry.retrievedAt,
@@ -742,6 +761,7 @@ function createLaneRuntime(options) {
     provenance() {
       return lastCall ?? {
         source: "mcts-relay",
+        relay: relayUrl,
         operation: null,
         requestId: null,
         retrievedAt: null,
