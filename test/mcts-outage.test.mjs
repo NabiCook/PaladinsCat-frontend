@@ -68,13 +68,12 @@ class FakeElement extends Node {
     this.tabIndex = -1;
     this.value = '';
     this.scope = '';
-    const self = this;
     this.classList = {
-      add(...names) { for (const name of names) self._set().add(name); self._sync(); },
-      remove(...names) { for (const name of names) self._set().delete(name); self._sync(); },
-      toggle(name, force) { const set = self._set(); const on = force === undefined ? !set.has(name) : Boolean(force); if (on) set.add(name); else set.delete(name); self._sync(); return on; },
-      replace(oldName, newName) { const set = self._set(); if (!set.has(oldName)) return false; set.delete(oldName); set.add(newName); self._sync(); return true; },
-      contains(name) { return self._set().has(name); },
+      add: (...names) => { for (const name of names) this._set().add(name); this._sync(); },
+      remove: (...names) => { for (const name of names) this._set().delete(name); this._sync(); },
+      toggle: (name, force) => { const set = this._set(); const on = force === undefined ? !set.has(name) : Boolean(force); if (on) set.add(name); else set.delete(name); this._sync(); return on; },
+      replace: (oldName, newName) => { const set = this._set(); if (!set.has(oldName)) return false; set.delete(oldName); set.add(newName); this._sync(); return true; },
+      contains: name => this._set().has(name),
     };
   }
   _set() { if (!this._classes) this._classes = new Set(String(this.className || '').split(/\s+/).filter(Boolean)); return this._classes; }
