@@ -36,9 +36,9 @@ Render path: the two pages are the shell views rendered by `public/app/discovery
 
 `scripts/mcts-relay-lane.mjs` serves the same four routes from the VPS relay's single `POST /v1/call` operation
 surface, so a local `next dev` reads live MCTS data through `NEXT_SERVER_API_URL` with no bespoke fetch in any React
-component. Route surface, status codes and error shapes are this fixture lane's: the two lanes are drop-in
-interchangeable, and `/players/:id` stays a `404` miss, so the existing `/players/{id}` → `/players/{id}/mcts-profile`
-fallback fires untouched.
+component. The bodies are the shipped consumers' own shapes and every projection is imported from this fixture lane's
+mappers (`mapProfileEnvelope`, `mapMctsProfileEnvelope`, `mapHistoryEnvelope`, `mapMatchEnvelope`), so the two lanes
+are drop-in interchangeable rather than merely similar.
 
 | Env var | Default | Meaning |
 | --- | --- | --- |
@@ -46,32 +46,46 @@ fallback fires untouched.
 | `PORT` | `3311` | Loopback port the lane binds |
 
 ```
-node scripts/mcts-relay-lane.mjs
-NEXT_SERVER_API_URL=http://127.0.0.1:3311 npx next dev
+npm run dev:mcts-live      # lane on 127.0.0.1:3311 + next dev on 127.0.0.1:3110, dist dir .next-mcts-live
+npm run test:mcts-live     # both suites named below
 ```
+
+`node scripts/mcts-relay-lane.mjs` alone starts just the lane. `npm run dev:mcts-live` refuses to start unless the
+app port `3110` and the fixture lane's port `3310` are free, reuses an occupied `3311` only when it answers `/health`
+as this lane, and waits for that readiness answer before spawning `next dev` with
+`NEXT_SERVER_API_URL=http://127.0.0.1:3311` and `NEXT_DIST_DIR=.next-mcts-live`. The fixture lane on `3310` is never
+started or selected in live mode.
 
 The lane binds `127.0.0.1` only and logs the resolved relay URL and port on start. It is **dev-only and
 unauthenticated on loopback**: it adds no authentication of its own, so it must never be bound to a non-loopback
-interface, and the relay it reads stays on the tailnet interface — the relay is never exposed publicly. Run the
-fixture lane and this lane on separate ports (`MCTS_TEST_API_PORT=3310`, `PORT=3311`) and one dev server at a time, or
-give the second its own `NEXT_DIST_DIR` as above.
+interface, and the relay it reads stays on the tailnet interface — the relay is never exposed publicly.
 
 | Route | Relay operation | Served |
 | --- | --- | --- |
-| `GET /health` | `GET /health` | `{status:"ok", source:"mcts-relay", relay, lines:{mcts:{state, healthy, stopReason, activeIdentities}}, relayHealth}`; `503` with `source:"mcts-relay"` when the relay is unreachable or its MCTS line is not healthy — never a fake `ok` |
-| `GET /players/:id/mcts-profile` | `mcts.player.profile` | the operation's `result` object, unchanged |
-| `GET /players/:id/matches` | `mcts.player.matches` | `{rows:[...]}` — the operation's raw row array in the typed envelope the frontend mapper requires |
-| `GET /matches/:id` | `mcts.match.detail` | the operation's `result` object (the wrapper match envelope), unchanged |
-| `GET /players/:id` | none | `404`, the fallback trigger |
+| `GET /health` | `GET /health` | `200 {status:"ok", source:"mcts-relay", relay, lines:{mcts:{state, healthy, stopReason, activeIdentities}}, relayHealth}` only when the relay answers and its MCTS line is healthy; otherwise `503 {status:"unavailable", reason:"relay-unreachable"\|"mcts-unhealthy", lines, relayHealth}` — never a configuration check dressed as readiness |
+| `GET /players/:id` | `mcts.player.profile` | the public-profile projection, marked provisional: `{source:"mcts", stats_eligible:false, authoritative:false, provisional:true, player:{id, name, level?, avatar_id?, avatar?}, dataStatus, provenance}`. A privacy refusal is `404 {reason:"source_private_profile"}` and a genuine not-found is `404 {reason:"public_profile_missing"}`, neither carrying a profile-shaped body, so the `/players/{id}` → `/players/{id}/mcts-profile` fallback still fires |
+| `GET /players/:id/mcts-profile` | `mcts.player.profile` | the career projection: identity at the root, `champion_stats[]`, `champions[]`, `matches[]`, `mastery`, plus `unavailable:[…]` naming any section the relay cannot supply. A payload with no career section is `502 {error:"career_unavailable", reason:"career_not_supplied"}`; a refused private profile is `502 {error:"career_unavailable", reason:"source_private_profile"}` |
+| `GET /players/:id/matches` | `mcts.player.matches` | **a bare** marked history array (`[{source:"mcts", stats_eligible:false, authoritative:false, player_id, match_id, …}]`) in the archive column allowlist, sliced from one window by `limit` (default `25`, max `50`) and `offset`, with `x-mcts-coverage: window`, `x-mcts-row-count` and `x-mcts-window-count`. A window that changes under an in-progress traversal is `409 {reason:"source_changed_mid_traversal"}` instead of a silent skip |
+| `GET /matches/:id` | `mcts.match.detail` | the match projection `{matches:[{match, players[], bans[], fact:{match_id, players[]}}], dataStatus, provenance}`. A payload that cannot fill a ten-slot balanced scoreboard with map, region, queue name and bans is `502 {error:"match_unprojectable", reason:"<the missing field>"}` — never a partial or synthetic scoreboard, never a false `404` |
 | `GET /auth/me` | none | `401 {error:"not authenticated"}` |
+| `GET /_mcts/provenance` | none | `{source, operation, requestId, retrievedAt, cached, coverage}` for the last read — no account ids, tokens or payload bodies |
+
+A single relay reply is a **bounded window** and no paging exists in the wire format, so the history route says
+`x-mcts-coverage: window` and nothing here claims full history.
 
 Relay error mapping, with the operation named in every error body: `VALIDATION_ERROR` → `400`,
 `RELAY_OPERATION_FAILED` → `502`, `RELAY_NOT_READY` → `503`, an unrecognised code → `502`, and a network failure or
 the 15 s per-call timeout → `504` carrying the underlying reason. A route id is validated before any relay call
-(`0`, a negative, a non-numeric or a padded id is a `400` naming the offending value). **There is no fixture
-fallback**: a broken relay half answers a 5xx instead of quietly serving captured rows.
+(`0`, a negative, a non-numeric or a padded id is a `400` naming the offending value).
 
-Unit test: `node --test scripts/mcts-relay-lane.test.mjs` (stub relay on an ephemeral loopback port; no network).
+Reads go through a memory-only positive cache: 15 s TTL, keyed by operation + validated argument + source
+generation, one upstream read in flight at a time, identical concurrent reads coalesced, bounded entry count, and
+`Cache-Control: no-store` to the browser. Errors, privacy refusals and malformed results are never cached; there is
+no prefetch, no polling, no retry and no stale-on-error, and a confirmed transport failure clears the generation.
+**There is no fixture fallback**: a broken relay half answers a 5xx instead of quietly serving captured rows.
+
+Unit tests: `npm run test:mcts-live` — `scripts/mcts-relay-lane.test.mjs` against a stub relay on an ephemeral
+loopback port, and `scripts/mcts-live-dev.test.mjs` for the launcher's refusal rules. No network.
 
 ## Captured data
 

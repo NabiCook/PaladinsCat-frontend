@@ -1,26 +1,50 @@
 /**
  * Loopback-only MCTS relay lane for the PaladinsCat frontend.
  *
- * It exposes the four routes the frontend already consumes, served from the
- * VPS relay's single `POST /v1/call` operation surface, so a local `next dev`
- * can read live MCTS data through `NEXT_SERVER_API_URL` with no bespoke fetch
- * in a React component. Route surface, status codes and error shapes are the
- * fixture lane's (`scripts/mcts-test-api.mjs`): the two lanes are drop-in
- * interchangeable, and `/players/:id` stays a `404` miss so the frontend's
- * `/players/{id}` -> `/players/{id}/mcts-profile` fallback fires untouched.
+ * It serves the routes the frontend already consumes, from the VPS relay's
+ * single `POST /v1/call` operation surface, so a local `next dev` can read live
+ * MCTS data through `NEXT_SERVER_API_URL` with no bespoke fetch in a React
+ * component. The route bodies are the ones the shipped consumers validate:
  *
- * There is no fixture fallback here. A relay that is down, slow or refusing a
- * read answers a 5xx naming the operation; substituting captured data would
- * make a broken relay half indistinguishable from a working one.
+ * - `GET /players/:id` -> the fixture lane's public-profile projection, marked
+ *   provisional (`public/app/discovery-archive.js:21-39`),
+ * - `GET /players/:id/mcts-profile` -> the fixture lane's career projection, or
+ *   an explicit `career_unavailable` answer,
+ * - `GET /players/:id/matches` -> a BARE marked history array in the column
+ *   allowlist `public/app/discovery-archive.js:42-109` enforces,
+ * - `GET /matches/:id` -> the fixture lane's match projection, or
+ *   `match_unprojectable` when the payload cannot fill a 10-slot scoreboard.
  *
- * refs: endpoints GET /players/{id}, GET /matches/{id}, GET /players/{id}/matches,
- *       GET /players/{id}/mcts-profile; relay POST /v1/call, GET /health;
- *       contract scripts/mcts-test-api.mjs
+ * Every projection is imported from `scripts/mcts-test-api.mjs`; this lane adds
+ * no second mapping. There is no fixture fallback here: a relay that is down,
+ * slow or refusing a read answers a 5xx naming the operation, because
+ * substituting captured data would make a broken relay indistinguishable from a
+ * working one.
+ *
+ * A single relay reply is a bounded window and no paging exists in the wire
+ * format, so the history route says so in `x-mcts-coverage: window` and never
+ * claims full history anywhere.
+ *
+ * refs: endpoints GET /players/{id}, GET /players/{id}/matches,
+ *       GET /players/{id}/mcts-profile, GET /matches/{id}, GET /health,
+ *       GET /_mcts/provenance; relay POST /v1/call, GET /health;
+ *       projections scripts/mcts-test-api.mjs;
+ *       consumers public/app/discovery-player-details.js:22-44,427-442,
+ *       public/app/discovery-players.js:23, public/app/discovery-archive.js:21-109,
+ *       public/app/discovery-browse.js:118-137, public/app/discovery-match-features.js:46-71
  */
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  DATA_STATUS,
+  mapHistoryEnvelope,
+  mapMatchEnvelope,
+  mapMctsProfileEnvelope,
+  mapProfileEnvelope,
+  matchEnvelopeFromPayload,
+} from "./mcts-test-api.mjs";
 
 const LOOPBACK = "127.0.0.1";
 const DEFAULT_PORT = 3311;
@@ -29,12 +53,40 @@ const DEFAULT_RELAY_URL = "http://100.121.67.9:3015";
 /** Per relay call: the same ceiling the fixture lane's upstream read uses. */
 export const RELAY_TIMEOUT_MS = 15_000;
 
+/** Memory-only positive cache lifetime; no prefetch, no polling, no retry. */
+export const CACHE_TTL_MS = 15_000;
+
+/** Bounded cache entry count; the oldest entry is evicted when it is reached. */
+const CACHE_MAX_ENTRIES = 64;
+
+/** History page size the archive consumer asks for (`playerMatches(..., 25, 0)`). */
+const HISTORY_PAGE_LIMIT = 25;
+
+/** A single relay reply is a bounded window, so one page can never exceed it. */
+const HISTORY_PAGE_MAX = 50;
+
 /** The relay's MCTS read operations, exactly as `POST /v1/call` names them. */
 const OPERATION = Object.freeze({
   profile: "mcts.player.profile",
   matches: "mcts.player.matches",
   matchDetail: "mcts.match.detail",
 });
+
+/** Career sections the private profile route must state explicitly. */
+const CAREER_SECTIONS = Object.freeze(["champion_stats", "champions", "matches", "mastery"]);
+
+/**
+ * The history column allowlist `mctsHistory` enforces, and the only columns
+ * this lane serves; any other relay column is dropped rather than forwarded as
+ * a suspect extra field.
+ * refs: public/app/discovery-archive.js:42-47 (backend validate_history_rows)
+ */
+const HISTORY_COLUMNS = Object.freeze([
+  "source", "authoritative", "stats_eligible", "player_id", "match_id",
+  "entry_datetime", "queue_id", "duration_seconds", "champion_id",
+  "champion_name", "task_force", "win_status", "dodged", "kills", "deaths",
+  "assists", "damage_done", "healing", "gold_earned",
+]);
 
 /**
  * Relay error code -> served status. A half-broken relay stays visible, so the
@@ -67,6 +119,12 @@ class RelayFailure extends Error {
     super(body.error);
     this.status = status;
     this.body = body;
+    /** The source refused because the account is private, not because it is absent. */
+    this.privacyRefused = false;
+    /** The source answered that this public identity does not exist. */
+    this.publicMiss = false;
+    /** The transport failed, so every cached answer is now suspect. */
+    this.transportFailure = false;
   }
 }
 
@@ -77,6 +135,31 @@ class RelayFailure extends Error {
  */
 function refusal(status, operation, fields) {
   return new RelayFailure(status, { ...fields, operation, source: "mcts-relay" });
+}
+
+/** One malformed-result failure: what a route validator returns, never a body. */
+function malformed(error, extra = {}) {
+  return { status: 502, body: { error, errorCode: "RELAY_BAD_RESULT", ...extra } };
+}
+
+/**
+ * A privacy refusal is the source saying "this account is private"; it is not a
+ * public miss and it is never converted into data.
+ * refs: observed live for player id 1994750 as `502 "private privacy flag"`
+ */
+function isPrivacyRefusal(envelope) {
+  return /privacy/i.test(String(envelope?.error ?? ""));
+}
+
+/**
+ * A genuine public miss: an explicit not-found from the source. Only an
+ * explicit miss becomes a `404`, so the documented career fallback still runs.
+ */
+function isPublicMiss(status, envelope) {
+  const text = String(envelope?.error ?? "");
+  if (status === 404) return true;
+  return /\b(?:player|profile)\b[^.]{0,40}\bnot found\b/i.test(text)
+    || /\bunknown player\b|\bno public player\b/i.test(text);
 }
 
 /**
@@ -104,12 +187,14 @@ export function resolveRelayUrl(raw) {
   return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
 }
 
-function sendJson(response, status, body) {
+/** Send one JSON answer; the browser is never allowed to store it. */
+function sendJson(response, status, body, headers = {}) {
   const payload = Buffer.from(JSON.stringify(body));
   response.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
     "content-length": payload.length,
     "cache-control": "no-store",
+    ...headers,
   });
   response.end(payload);
 }
@@ -135,55 +220,49 @@ function failureReason(cause, timeoutMs) {
   return code ? `${code}: ${message}` : message;
 }
 
-/** Project the relay's MCTS line into the health body, whatever the relay said. */
-function mctsLine(relayHealth) {
-  const line = relayHealth?.lines?.mcts;
-  return {
-    state: line?.state ?? null,
-    healthy: line?.healthy === true,
-    stopReason: line?.stopReason ?? null,
-    activeIdentities: line?.activeIdentities ?? null,
-  };
-}
-
 /**
  * One relay read: `POST /v1/call` with the operation, its single id argument and
  * a fresh request id.
- * Contract: returns the operation's `result` untouched (an object for the
- * profile and match reads, a raw array for the history read); every other
- * outcome throws a `RelayFailure` that names the operation.
+ * Contract: returns the operation's `result` and the request id that produced
+ * it; every other outcome throws a `RelayFailure` that names the operation.
  * refs: hirez-relay-rust POST /v1/call `{operation, args, requestId}` ->
  *       `{ok, mode, operation, requestId, latencyMs, result}`
- * I/O types: `id: number -> Promise<unknown>`
+ * I/O types: `id: number -> Promise<{result: unknown, requestId: string}>`
  */
 async function callRelay(relayUrl, operation, id, timeoutMs) {
+  const requestId = randomUUID();
   let response;
   try {
     response = await fetch(`${relayUrl}/v1/call`, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify({ operation, args: [id], requestId: randomUUID() }),
+      body: JSON.stringify({ operation, args: [id], requestId }),
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (cause) {
     const detail = failureReason(cause, timeoutMs);
-    throw refusal(504, operation, {
+    const failure = refusal(504, operation, {
       error: `relay request failed: ${detail}`,
       detail,
       errorCode: "RELAY_UNREACHABLE",
     });
+    failure.transportFailure = true;
+    throw failure;
   }
 
   const envelope = await readJson(response);
   if (!response.ok || envelope?.ok !== true) {
     const errorCode = typeof envelope?.errorCode === "string" ? envelope.errorCode : null;
-    throw refusal((errorCode && STATUS_BY_ERROR_CODE[errorCode]) || 502, operation, {
+    const failure = refusal((errorCode && STATUS_BY_ERROR_CODE[errorCode]) || 502, operation, {
       error: typeof envelope?.error === "string" && envelope.error.length
         ? envelope.error
         : `relay returned HTTP ${response.status} for ${operation}`,
       errorCode: errorCode ?? "RELAY_ERROR",
       relayStatus: response.status,
     });
+    failure.privacyRefused = isPrivacyRefusal(envelope);
+    failure.publicMiss = isPublicMiss(response.status, envelope);
+    throw failure;
   }
   if (!Object.hasOwn(envelope, "result") || envelope.result === undefined) {
     throw refusal(502, operation, {
@@ -191,7 +270,10 @@ async function callRelay(relayUrl, operation, id, timeoutMs) {
       errorCode: "RELAY_BAD_RESULT",
     });
   }
-  return envelope.result;
+  const echoed = typeof envelope.requestId === "string" && envelope.requestId.length
+    ? envelope.requestId
+    : requestId;
+  return { result: envelope.result, requestId: echoed };
 }
 
 /**
@@ -213,16 +295,285 @@ function routeId(segment, subject, operation) {
   return Number(segment);
 }
 
-/** The relay's history rows, or `null` when its result carries no row array. */
-function historyRows(result) {
-  if (Array.isArray(result)) return result;
-  if (Array.isArray(result?.rows)) return result.rows;
+/**
+ * One query parameter the history route honours.
+ * Contract: an absent parameter takes the default; a non-integer, an
+ * out-of-range value or a `limit` below one is a `400` naming the parameter, so
+ * a caller never gets a silently different page than it asked for.
+ * I/O types: `params: URLSearchParams, name, fallback, min, max: number -> number`
+ */
+function pageParam(params, name, fallback, min, max) {
+  const raw = params.get(name);
+  if (raw == null) return fallback;
+  if (!/^\d+$/.test(raw)) {
+    throw refusal(400, OPERATION.matches, {
+      error: `${name} must be an integer`,
+      value: raw,
+      errorCode: "VALIDATION_ERROR",
+    });
+  }
+  const value = Number(raw);
+  if (value < min || value > max) {
+    throw refusal(400, OPERATION.matches, {
+      error: `${name} must be between ${min} and ${max}`,
+      value: raw,
+      errorCode: "VALIDATION_ERROR",
+    });
+  }
+  return value;
+}
+
+/**
+ * Project one relay history row into the marked, allowlisted row the archive
+ * consumer accepts. Extra relay columns are dropped, the three source marks are
+ * set from the operation (never copied from a provider), and the identity,
+ * time, queue and dodge fields the consumer requires are checked.
+ * refs: public/app/discovery-archive.js:42-109
+ * I/O types: `row: object, playerId: number -> {row} | {failure}`
+ */
+function projectHistoryRow(row, playerId) {
+  if (!row || typeof row !== "object" || Array.isArray(row)) {
+    return { failure: malformed("relay history row is not an object") };
+  }
+  const served = {};
+  for (const key of HISTORY_COLUMNS) {
+    if (Object.hasOwn(row, key)) served[key] = row[key];
+  }
+  served.source = DATA_STATUS.source;
+  served.stats_eligible = DATA_STATUS.stats_eligible;
+  served.authoritative = DATA_STATUS.authoritative;
+  if (!ROUTE_ID.test(String(served.player_id ?? "")) || String(served.player_id) !== String(playerId)) {
+    return { failure: malformed("relay history row does not belong to the requested player") };
+  }
+  if (!ROUTE_ID.test(String(served.match_id ?? ""))) {
+    return { failure: malformed("relay history row carries no match id") };
+  }
+  if (typeof served.entry_datetime !== "string" || !served.entry_datetime.trim()) {
+    return { failure: malformed("relay history row carries no entry time") };
+  }
+  if (!Number.isSafeInteger(served.queue_id) || served.queue_id < 0) {
+    return { failure: malformed("relay history row carries no queue id") };
+  }
+  if (typeof served.dodged !== "boolean") {
+    return { failure: malformed("relay history row carries no dodged flag") };
+  }
+  return { row: served };
+}
+
+/**
+ * Normalise one relay history reply into the window this lane pages over.
+ * Contract: the reply must carry a row array (bare or under `rows`); the typed
+ * envelope is the fixture lane's own history normalization, every row is
+ * projected to the consumer allowlist, and a repeated match id is refused
+ * rather than served twice.
+ * refs: scripts/mcts-test-api.mjs mapHistoryEnvelope; discovery-archive.js:84-109
+ * I/O types: `result: unknown, playerId: number -> {rows} | {failure}`
+ */
+function historyWindow(result, playerId) {
+  const source = Array.isArray(result) ? result : Array.isArray(result?.rows) ? result.rows : null;
+  if (!source) {
+    return { failure: malformed("relay history result carries no row array") };
+  }
+  const envelope = mapHistoryEnvelope({
+    player_id: playerId,
+    source: DATA_STATUS.source,
+    stats_eligible: DATA_STATUS.stats_eligible,
+    row_count: source.length,
+    rows: source,
+  });
+  const rows = [];
+  const seen = new Set();
+  for (const row of envelope.rows) {
+    const projected = projectHistoryRow(row, playerId);
+    if (projected.failure) return projected;
+    if (seen.has(String(projected.row.match_id))) {
+      return { failure: malformed("relay history repeats a match id") };
+    }
+    seen.add(String(projected.row.match_id));
+    rows.push(projected.row);
+  }
+  return { rows };
+}
+
+/** True when two windows hold the same match ids in the same order. */
+function sameWindow(previous, rows) {
+  if (previous.length !== rows.length) return false;
+  return previous.every((row, index) => String(row.match_id) === String(rows[index].match_id));
+}
+
+/** Which career sections the relay's profile payload actually carries. */
+function missingCareerSections(payload) {
+  return CAREER_SECTIONS.filter((section) => section === "mastery"
+    ? !payload?.mastery || typeof payload.mastery !== "object"
+    : !Array.isArray(payload?.[section]));
+}
+
+/** The relay's own player identity key differs by projection: `id` or `player_id`. */
+function normalizeIdentity(result) {
+  const player = result?.player;
+  if (!player || typeof player !== "object" || Array.isArray(player)) return result;
+  const withId = player.id ?? player.player_id;
+  const withPlayerId = player.player_id ?? player.id;
+  if (withId === player.id && withPlayerId === player.player_id) return result;
+  return { ...result, player: { ...player, id: withId, player_id: withPlayerId } };
+}
+
+/**
+ * Project the relay's public-profile result through the fixture lane's own
+ * public-profile shape, marked provisional so the archive consumer accepts it.
+ * A result with no valid player identity is malformed, never an empty profile.
+ * refs: public/app/discovery-archive.js:21-39;
+ *       public/app/discovery-player-details.js:22-44
+ * I/O types: `result: unknown, playerId: number -> {body} | {failure}`
+ */
+function projectPublicProfile(result, playerId) {
+  try {
+    const projected = mapProfileEnvelope(normalizeIdentity(result));
+    if (projected.player.id !== playerId) {
+      return { failure: malformed(`relay profile identity ${projected.player.id} does not own playerId ${playerId}`) };
+    }
+    const player = { ...projected.player };
+    const avatar = result?.player?.avatar;
+    if (typeof avatar === "string" && avatar.trim()) player.avatar = avatar.trim();
+    return {
+      body: {
+        ...DATA_STATUS,
+        player,
+        dataStatus: projected.dataStatus,
+        provenance: projected.provenance,
+      },
+    };
+  } catch (error) {
+    return { failure: malformed(`relay profile result is not projectable: ${error.message}`) };
+  }
+}
+
+/**
+ * Project the relay's career result, or state exactly what the relay cannot
+ * supply. An identity-only payload is never served as an empty career body.
+ * refs: public/app/discovery-player-details.js:616-640 (renderMctsProfile)
+ * I/O types: `result: unknown, playerId: number -> {body} | {failure}`
+ */
+function projectCareer(result, playerId) {
+  const missing = missingCareerSections(result);
+  if (missing.length === CAREER_SECTIONS.length) {
+    return {
+      failure: {
+        status: 502,
+        body: {
+          error: "career_unavailable",
+          reason: "career_not_supplied",
+          unavailable: missing,
+          errorCode: "CAREER_UNAVAILABLE",
+        },
+      },
+    };
+  }
+  try {
+    const body = mapMctsProfileEnvelope(normalizeIdentity(result));
+    if (Number(body.player_id) !== playerId) {
+      return { failure: malformed(`relay career identity ${body.player_id} does not own playerId ${playerId}`) };
+    }
+    if (missing.length) body.unavailable = missing;
+    return { body };
+  } catch (error) {
+    return { failure: malformed(`relay career result is not projectable: ${error.message}`) };
+  }
+}
+
+/**
+ * One `match_unprojectable` refusal naming the field the payload cannot supply.
+ * I/O types: `reason: string, detail?: string -> failure`
+ */
+function matchUnprojectable(reason, detail) {
+  return {
+    status: 502,
+    body: {
+      error: "match_unprojectable",
+      reason,
+      errorCode: "MATCH_UNPROJECTABLE",
+      ...(detail ? { detail } : {}),
+    },
+  };
+}
+
+/**
+ * The first field the wrapper scoreboard projection needs and this payload
+ * cannot supply, or `null` when a complete 10-participant balanced scoreboard is
+ * projectable. Never a partial scoreboard.
+ * refs: mcts_wrapper/rust/src/scoreboard.rs:87-133,182-191,271-287 (top-level
+ *       bans, map, region and queue names; ten ordered slots, balanced 5v5);
+ *       fallback.rs:220-222 (the vendored fallback omits them)
+ * I/O types: `envelope: object, matchId: number -> string | null`
+ */
+function scoreboardGap(envelope, matchId) {
+  const match = envelope?.match;
+  if (!match || typeof match !== "object") return "match";
+  const matchIdValue = match.match_id ?? match.id;
+  if (!ROUTE_ID.test(String(matchIdValue ?? "")) || Number(matchIdValue) !== matchId) return "match.match_id";
+  for (const field of ["map", "region", "queue_name"]) {
+    if (typeof match[field] !== "string" || !match[field].trim()) return `match.${field}`;
+  }
+  if (!Array.isArray(envelope.players) || envelope.players.length !== 10) return "players";
+  const ids = new Set();
+  const forces = { 1: 0, 2: 0 };
+  for (const player of envelope.players) {
+    if (!player || typeof player !== "object") return "players";
+    if (!ROUTE_ID.test(String(player.player_id ?? ""))) return "players[].player_id";
+    if (ids.has(String(player.player_id))) return "players[].player_id";
+    ids.add(String(player.player_id));
+    if (player.task_force !== 1 && player.task_force !== 2) return "players[].task_force";
+    forces[player.task_force] += 1;
+  }
+  if (forces[1] !== 5 || forces[2] !== 5) return "players[].task_force";
+  if (!Array.isArray(envelope.bans)) return "bans";
+  for (const ban of envelope.bans) {
+    if (!ban || typeof ban !== "object") return "bans";
+    if (!ROUTE_ID.test(String(ban.match_id ?? "")) || Number(ban.match_id) !== matchId) return "bans[].match_id";
+    if (!Number.isInteger(ban.ban_slot) || ban.ban_slot < 1) return "bans[].ban_slot";
+    if (!Number.isSafeInteger(ban.champion_id)) return "bans[].champion_id";
+    if (typeof ban.champion_name !== "string" || !ban.champion_name.trim()) return "bans[].champion_name";
+  }
   return null;
 }
 
 /**
+ * Project one match detail through the fixture lane's existing match projection
+ * into the shell envelope, failing closed on anything the scoreboard needs.
+ * refs: public/app/discovery-match-features.js:46-71 (`raw.matches[0]`)
+ * I/O types: `result: unknown, matchId: number -> {body} | {failure}`
+ */
+function projectMatch(result, matchId) {
+  let envelope;
+  try {
+    envelope = matchEnvelopeFromPayload(result);
+  } catch (error) {
+    return { failure: matchUnprojectable("match", error.message) };
+  }
+  const gap = scoreboardGap(envelope, matchId);
+  if (gap) return { failure: matchUnprojectable(gap) };
+  try {
+    return { body: mapMatchEnvelope(envelope) };
+  } catch (error) {
+    return { failure: matchUnprojectable("match", error.message) };
+  }
+}
+
+/** Project the relay's MCTS line into the health body, whatever the relay said. */
+function mctsLine(relayHealth) {
+  const line = relayHealth?.lines?.mcts;
+  return {
+    state: line?.state ?? null,
+    healthy: line?.healthy === true,
+    stopReason: line?.stopReason ?? null,
+    activeIdentities: line?.activeIdentities ?? null,
+  };
+}
+
+/**
  * `GET /health`: the lane is healthy only when the relay answers and its MCTS
- * line reports healthy. Never a fake `ok`.
+ * line reports healthy. Never a configuration-presence check dressed as
+ * readiness.
  * refs: relay GET /health `lines.mcts.state`, `lines.mcts.activeIdentities`
  * I/O types: `-> {status, body}`
  */
@@ -262,22 +613,205 @@ async function healthAnswer(relayUrl, timeoutMs) {
 }
 
 /**
+ * The lane's per-server read state: a memory-only positive cache, one upstream
+ * read in flight at a time, coalesced identical concurrent reads, the last
+ * call's provenance and the history window a traversal is paging over.
+ *
+ * Policy: entries live `cacheTtlMs` (15 s) and are keyed by operation +
+ * validated argument + source generation; errors, privacy refusals and
+ * malformed results are never stored; nothing is prefetched, polled, retried or
+ * served stale; a confirmed transport failure bumps the generation and drops
+ * every entry.
+ * I/O types: `options: {relayUrl, timeoutMs, cacheTtlMs, now} -> runtime`
+ */
+function createLaneRuntime(options) {
+  const { relayUrl, timeoutMs, cacheTtlMs, now } = options;
+  const cache = new Map();
+  const inFlight = new Map();
+  const windows = new Map();
+  let generation = 0;
+  let chain = Promise.resolve();
+  let lastCall = null;
+
+  function key(operation, id) {
+    return `${generation}|${operation}|${id}`;
+  }
+
+  function summary(operation, entry, coverage, cached) {
+    return {
+      source: "mcts-relay",
+      operation,
+      requestId: entry.requestId,
+      retrievedAt: entry.retrievedAt,
+      cached,
+      coverage,
+    };
+  }
+
+  function store(cacheKey, entry) {
+    if (cache.size >= CACHE_MAX_ENTRIES) {
+      const oldest = cache.keys().next();
+      if (!oldest.done) cache.delete(oldest.value);
+    }
+    cache.set(cacheKey, entry);
+  }
+
+  /** Apply one route's validator to an answer; a failure is never kept. */
+  function check(entry, cacheKey, operation, validate) {
+    const failure = validate ? validate(entry.result) : null;
+    if (failure) {
+      cache.delete(cacheKey);
+      throw refusal(failure.status, operation, failure.body);
+    }
+    return entry;
+  }
+
+  function enqueue(cacheKey, operation, id, coverage, validate) {
+    const run = async () => {
+      const hit = cache.get(cacheKey);
+      if (hit && hit.expiresAt > now()) {
+        const entry = check(hit, cacheKey, operation, validate);
+        lastCall = summary(operation, entry, coverage, true);
+        return entry;
+      }
+      cache.delete(cacheKey);
+      const readAt = new Date(now()).toISOString();
+      let answer;
+      try {
+        answer = await callRelay(relayUrl, operation, id, timeoutMs);
+      } catch (error) {
+        if (error instanceof RelayFailure && error.transportFailure) {
+          generation += 1;
+          cache.clear();
+          windows.clear();
+        }
+        throw error;
+      }
+      const failure = validate ? validate(answer.result) : null;
+      if (failure) throw refusal(failure.status, operation, failure.body);
+      const entry = {
+        result: answer.result,
+        requestId: answer.requestId,
+        retrievedAt: readAt,
+        expiresAt: now() + cacheTtlMs,
+      };
+      store(cacheKey, entry);
+      lastCall = summary(operation, entry, coverage, false);
+      return entry;
+    };
+    const task = chain.then(run, run);
+    chain = task.then(() => undefined, () => undefined);
+    return task;
+  }
+
+  /**
+   * Read one operation for one id through the cache.
+   * Contract: returns the operation's `result`; a cached or coalesced answer is
+   * marked `cached` in the provenance record; the validator decides what counts
+   * as malformed, and a malformed answer is dropped from the cache.
+   * I/O types: `operation, id, coverage: string, validate? -> Promise<unknown>`
+   */
+  async function read(operation, id, coverage, validate) {
+    const cacheKey = key(operation, id);
+    const pending = inFlight.get(cacheKey);
+    if (pending) {
+      const entry = check(await pending, cacheKey, operation, validate);
+      lastCall = summary(operation, entry, coverage, true);
+      return entry.result;
+    }
+    const hit = cache.get(cacheKey);
+    if (hit && hit.expiresAt > now()) {
+      const entry = check(hit, cacheKey, operation, validate);
+      lastCall = summary(operation, entry, coverage, true);
+      return entry.result;
+    }
+    const task = enqueue(cacheKey, operation, id, coverage, validate);
+    inFlight.set(cacheKey, task);
+    try {
+      return (await task).result;
+    } finally {
+      if (inFlight.get(cacheKey) === task) inFlight.delete(cacheKey);
+    }
+  }
+
+  return {
+    relayUrl,
+    timeoutMs,
+    read,
+    /** The last upstream read's safe diagnostics; no id, token or payload body. */
+    provenance() {
+      return lastCall ?? {
+        source: "mcts-relay",
+        operation: null,
+        requestId: null,
+        retrievedAt: null,
+        cached: false,
+        coverage: null,
+      };
+    },
+    /** The window the current traversal is paging over, if any. */
+    window(operation, id) {
+      return windows.get(key(operation, id)) ?? null;
+    },
+    rememberWindow(operation, id, rows) {
+      windows.set(key(operation, id), rows);
+    },
+  };
+}
+
+/**
+ * `GET /players/:id/matches`: one page of a bare, marked history array.
+ * Contract: the page is a slice of ONE relay window, so it can neither drop nor
+ * duplicate a row; a window that changed under an in-progress traversal is
+ * reported as `409 history_snapshot_changed` instead of silently skipping rows;
+ * the reply states its coverage so the window is never mistaken for full
+ * history.
+ * I/O types: `runtime, id: number, params: URLSearchParams -> {page, windowRows}`
+ */
+async function historyAnswer(runtime, id, params) {
+  const limit = pageParam(params, "limit", HISTORY_PAGE_LIMIT, 1, HISTORY_PAGE_MAX);
+  const offset = pageParam(params, "offset", 0, 0, Number.MAX_SAFE_INTEGER);
+  const result = await runtime.read(
+    OPERATION.matches,
+    id,
+    "window",
+    (value) => historyWindow(value, id).failure ?? null,
+  );
+  const { rows } = historyWindow(result, id);
+  const previous = runtime.window(OPERATION.matches, id);
+  if (previous && offset > 0 && !sameWindow(previous, rows)) {
+    throw refusal(409, OPERATION.matches, {
+      error: "history_snapshot_changed",
+      reason: "source_changed_mid_traversal",
+      restart: true,
+      errorCode: "HISTORY_SNAPSHOT_CHANGED",
+    });
+  }
+  runtime.rememberWindow(OPERATION.matches, id, rows);
+  return { page: rows.slice(offset, offset + limit), windowRows: rows.length };
+}
+
+/**
  * Serve one loopback request.
  * Contract: route order is fixed so `/players/:id/mcts-profile` and
- * `/players/:id/matches` win over the bare `/players/:id` miss.
+ * `/players/:id/matches` win over the bare `/players/:id` route.
  * refs: scripts/mcts-test-api.mjs route surface
  */
-async function handleRequest(request, response, options) {
-  const { relayUrl, timeoutMs } = options;
-  const pathname = new URL(request.url ?? "/", `http://${LOOPBACK}`).pathname;
+async function handleRequest(request, response, runtime) {
+  const url = new URL(request.url ?? "/", `http://${LOOPBACK}`);
+  const pathname = url.pathname;
 
   if (request.method !== "GET") {
     sendJson(response, 405, { error: "method not allowed" });
     return;
   }
   if (pathname === "/health") {
-    const answer = await healthAnswer(relayUrl, timeoutMs);
+    const answer = await healthAnswer(runtime.relayUrl, runtime.timeoutMs);
     sendJson(response, answer.status, answer.body);
+    return;
+  }
+  if (pathname === "/_mcts/provenance") {
+    sendJson(response, 200, runtime.provenance());
     return;
   }
   if (pathname === "/auth/me") {
@@ -290,42 +824,93 @@ async function handleRequest(request, response, options) {
   const profileMatch = PROFILE_ROUTE.exec(pathname);
   if (profileMatch) {
     const id = routeId(profileMatch[1], "playerId", OPERATION.profile);
-    sendJson(response, 200, await callRelay(relayUrl, OPERATION.profile, id, timeoutMs));
+    let result;
+    try {
+      result = await runtime.read(
+        OPERATION.profile,
+        id,
+        "career",
+        (value) => projectCareer(value, id).failure ?? null,
+      );
+    } catch (error) {
+      if (error instanceof RelayFailure && error.privacyRefused) {
+        // A private account has no career body to serve, and an empty one would
+        // be a fabricated answer: say what is unavailable instead.
+        throw refusal(502, OPERATION.profile, {
+          error: "career_unavailable",
+          reason: "source_private_profile",
+          errorCode: "CAREER_UNAVAILABLE",
+        });
+      }
+      throw error;
+    }
+    sendJson(response, 200, projectCareer(result, id).body);
     return;
   }
 
   const historyMatch = HISTORY_ROUTE.exec(pathname);
   if (historyMatch) {
     const id = routeId(historyMatch[1], "playerId", OPERATION.matches);
-    const rows = historyRows(await callRelay(relayUrl, OPERATION.matches, id, timeoutMs));
-    if (rows === null) {
-      throw refusal(502, OPERATION.matches, {
-        error: "relay history result carries no row array",
-        errorCode: "RELAY_BAD_RESULT",
-      });
-    }
-    // The frontend's history mapper requires a typed envelope, not a bare array.
-    sendJson(response, 200, { rows });
+    const { page, windowRows } = await historyAnswer(runtime, id, url.searchParams);
+    sendJson(response, 200, page, {
+      "x-mcts-coverage": "window",
+      "x-mcts-row-count": String(page.length),
+      "x-mcts-window-count": String(windowRows),
+    });
     return;
   }
 
   const matchMatch = MATCH_ROUTE.exec(pathname);
   if (matchMatch) {
     const id = routeId(matchMatch[1], "matchId", OPERATION.matchDetail);
-    sendJson(response, 200, await callRelay(relayUrl, OPERATION.matchDetail, id, timeoutMs));
+    const result = await runtime.read(
+      OPERATION.matchDetail,
+      id,
+      "detail",
+      (value) => projectMatch(value, id).failure ?? null,
+    );
+    sendJson(response, 200, projectMatch(result, id).body);
     return;
   }
 
   const publicProfileMatch = PUBLIC_PROFILE_ROUTE.exec(pathname);
   if (publicProfileMatch) {
-    // A deliberate miss: the frontend's `profile(id)` requests this first and
-    // falls back to `/players/{id}/mcts-profile` on 404
-    // (docs/mcts-frontend-test-path.md, "The private page needs the pair").
-    const segment = publicProfileMatch[1];
-    sendJson(response, 404, {
-      error: "no public player profile on the mcts relay lane",
-      captured: ROUTE_ID.test(segment) ? Number(segment) : segment,
-    });
+    const id = routeId(publicProfileMatch[1], "playerId", OPERATION.profile);
+    let result;
+    try {
+      result = await runtime.read(
+        OPERATION.profile,
+        id,
+        "profile",
+        (value) => projectPublicProfile(value, id).failure ?? null,
+      );
+    } catch (error) {
+      if (error instanceof RelayFailure && error.privacyRefused) {
+        // A privacy refusal is not a public miss you may convert into data, and
+        // not a 404 that invents a career from an identity. Answer a miss with a
+        // machine-readable reason and no profile-shaped body, so the documented
+        // `/players/:id/mcts-profile` fallback runs.
+        sendJson(response, 404, {
+          error: "player profile is private at the source",
+          reason: "source_private_profile",
+          operation: OPERATION.profile,
+          source: "mcts-relay",
+        });
+        return;
+      }
+      if (error instanceof RelayFailure && error.publicMiss) {
+        // A genuine public miss is the only reason to answer 404 without one.
+        sendJson(response, 404, {
+          error: "no public player profile",
+          reason: "public_profile_missing",
+          operation: OPERATION.profile,
+          source: "mcts-relay",
+        });
+        return;
+      }
+      throw error;
+    }
+    sendJson(response, 200, projectPublicProfile(result, id).body);
     return;
   }
 
@@ -335,15 +920,19 @@ async function handleRequest(request, response, options) {
 /**
  * Build the loopback lane server.
  * Contract: `relayUrl` defaults to `MCTS_RELAY_URL` (then the VPS default) and
- * is validated at construction; `timeoutMs` exists so the timeout path can be
- * asserted without a 15 s wait.
- * I/O types: `options?: {relayUrl?, timeoutMs?} -> http.Server`
+ * is validated at construction; `timeoutMs`, `cacheTtlMs` and `now` exist so the
+ * timeout, TTL and clock paths can be asserted without a 15 s wait.
+ * I/O types: `options?: {relayUrl?, timeoutMs?, cacheTtlMs?, now?} -> http.Server`
  */
 export function createMctsRelayLaneServer(options = {}) {
-  const relayUrl = resolveRelayUrl(options.relayUrl ?? process.env.MCTS_RELAY_URL ?? DEFAULT_RELAY_URL);
-  const timeoutMs = options.timeoutMs ?? RELAY_TIMEOUT_MS;
+  const runtime = createLaneRuntime({
+    relayUrl: resolveRelayUrl(options.relayUrl ?? process.env.MCTS_RELAY_URL ?? DEFAULT_RELAY_URL),
+    timeoutMs: options.timeoutMs ?? RELAY_TIMEOUT_MS,
+    cacheTtlMs: options.cacheTtlMs ?? CACHE_TTL_MS,
+    now: options.now ?? Date.now,
+  });
   return createServer((request, response) => {
-    handleRequest(request, response, { relayUrl, timeoutMs }).catch((error) => {
+    handleRequest(request, response, runtime).catch((error) => {
       if (response.headersSent) {
         response.destroy();
         return;

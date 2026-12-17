@@ -36,7 +36,7 @@ const TALENT_REFERENCE = "public/data/paladins-talent-reference.json";
 const CARD_REFERENCE = "public/data/paladins-card-reference.json";
 const ITEM_REFERENCE = "public/data/paladins-items-reference.json";
 
-const DATA_STATUS = Object.freeze({
+export const DATA_STATUS = Object.freeze({
   source: "mcts",
   stats_eligible: false,
   authoritative: false,
@@ -511,7 +511,7 @@ function copyNumber(source, key, target) {
   target[key] = Number(value);
 }
 
-function mapProfileEnvelope(envelope) {
+export function mapProfileEnvelope(envelope) {
   const player = envelope?.player;
   if (!player || typeof player !== "object") throw new Error("wrapper envelope has no player object");
   const id = positiveInteger(player.id);
@@ -729,7 +729,7 @@ export function mapMatchEnvelope(envelope) {
   };
 }
 
-function mapHistoryEnvelope(envelope) {
+export function mapHistoryEnvelope(envelope) {
   const rows = Array.isArray(envelope.rows) ? envelope.rows : [];
   const body = {
     player_id: positiveInteger(envelope.player_id),
@@ -895,7 +895,7 @@ function fixtureHistoryEnvelope() {
   };
 }
 
-function matchEnvelopeFromPayload(payload) {
+export function matchEnvelopeFromPayload(payload) {
   if (payload?.match && Array.isArray(payload.players) && Array.isArray(payload.bans)) {
     return {
       ...payload,
