@@ -68,6 +68,7 @@ const HISTORY_PAGE_MAX = 50;
 /** The relay's MCTS read operations, exactly as `POST /v1/call` names them. */
 const OPERATION = Object.freeze({
   profile: "mcts.player.profile",
+  champions: "mcts.player.champions",
   matches: "mcts.player.matches",
   matchDetail: "mcts.match.detail",
 });
@@ -419,11 +420,49 @@ function sameWindow(previous, rows) {
   return previous.every((row, index) => String(row.match_id) === String(rows[index].match_id));
 }
 
-/** Which career sections the relay's profile payload actually carries. */
+/** Which career sections the relay's champions result actually carries. */
 function missingCareerSections(payload) {
   return CAREER_SECTIONS.filter((section) => section === "mastery"
     ? !payload?.mastery || typeof payload.mastery !== "object"
     : !Array.isArray(payload?.[section]));
+}
+
+/**
+ * Project the relay champions envelope's nested career object into the fixture
+ * lane's career shape. The aggregate's event rows name their time
+ * `entry_datetime_utc`; the career contract names it `entry_datetime`. Mastery
+ * unavailable is mapped to the declared absent status, never an invented body.
+ * I/O types: `career: object -> mapMctsProfileEnvelope input`.
+ * refs: WatchCat tools/mcts_wrapper/rust/src/fallback.rs champions;
+ *       paladinscat-wiki documents/06-reference/routes/mcts-history-aggregate.md
+ */
+function careerProjectionInput(career) {
+  const matches = Array.isArray(career.matches)
+    ? career.matches.map((row) => {
+        if (!row || typeof row !== "object") return row;
+        const { entry_datetime_utc: entryDatetime, ...rest } = row;
+        return { ...rest, ...(entryDatetime != null ? { entry_datetime: entryDatetime } : {}) };
+      })
+    : career.matches;
+  const mastery = career.mastery && typeof career.mastery === "object"
+    ? {
+        status: career.mastery.status ?? (career.mastery.available === false ? "absent" : undefined),
+        rows: career.mastery.rows,
+        reason: career.mastery.reason,
+      }
+    : career.mastery;
+  return {
+    player: {
+      player_id: career.player_id,
+      ...(Object.hasOwn(career, "player_name") && career.player_name != null
+        ? { name: career.player_name }
+        : {}),
+    },
+    champion_stats: career.champion_stats,
+    champions: career.champions,
+    matches,
+    mastery,
+  };
 }
 
 /** The relay's own player identity key differs by projection: `id` or `player_id`. */
@@ -473,7 +512,8 @@ function projectPublicProfile(result, playerId) {
  * I/O types: `result: unknown, playerId: number -> {body} | {failure}`
  */
 function projectCareer(result, playerId) {
-  const missing = missingCareerSections(result);
+  const career = result?.career;
+  const missing = missingCareerSections(career);
   if (missing.length === CAREER_SECTIONS.length) {
     return {
       failure: {
@@ -487,8 +527,11 @@ function projectCareer(result, playerId) {
       },
     };
   }
+  if (Number(result?.player_id) !== playerId) {
+    return { failure: malformed(`relay champions identity ${result?.player_id} does not own playerId ${playerId}`) };
+  }
   try {
-    const body = mapMctsProfileEnvelope(normalizeIdentity(result));
+    const body = mapMctsProfileEnvelope(careerProjectionInput(career));
     if (Number(body.player_id) !== playerId) {
       return { failure: malformed(`relay career identity ${body.player_id} does not own playerId ${playerId}`) };
     }
@@ -843,11 +886,11 @@ async function handleRequest(request, response, runtime) {
 
   const profileMatch = PROFILE_ROUTE.exec(pathname);
   if (profileMatch) {
-    const id = routeId(profileMatch[1], "playerId", OPERATION.profile);
+    const id = routeId(profileMatch[1], "playerId", OPERATION.champions);
     let result;
     try {
       result = await runtime.read(
-        OPERATION.profile,
+        OPERATION.champions,
         id,
         "career",
         (value) => projectCareer(value, id).failure ?? null,
@@ -856,7 +899,7 @@ async function handleRequest(request, response, runtime) {
       if (error instanceof RelayFailure && error.privacyRefused) {
         // A private account has no career body to serve, and an empty one would
         // be a fabricated answer: say what is unavailable instead.
-        throw refusal(502, OPERATION.profile, {
+        throw refusal(502, OPERATION.champions, {
           error: "career_unavailable",
           reason: "source_private_profile",
           errorCode: "CAREER_UNAVAILABLE",

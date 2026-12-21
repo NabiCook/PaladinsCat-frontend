@@ -30,7 +30,7 @@ const FIXTURE_MARKERS = ["SkyeNo1", "mcts-fixture", "mcts-captures"];
 /** The four data routes the lane serves, as `[path, operation]`. */
 const DATA_ROUTES = [
   ["/players/16706730", "mcts.player.profile"],
-  ["/players/16706730/mcts-profile", "mcts.player.profile"],
+  ["/players/16706730/mcts-profile", "mcts.player.champions"],
   ["/players/16706730/matches", "mcts.player.matches"],
   ["/matches/1283676580", "mcts.match.detail"],
 ];
@@ -141,15 +141,26 @@ function profilePayload() {
   return { player: { id: PLAYER_ID, name: "relayName", level: 12, avatar: 2205 } };
 }
 
-/** The relay's career answer: identity plus the four career sections. */
+/** The relay's `mcts.player.champions` answer with the nested career object. */
 function careerPayload() {
+  const championStats = [{ queue_id: 486, champion_id: 2205, wins: 3, losses: 2, kills: 30, deaths: 20 }];
+  const career = {
+    player_id: PLAYER_ID,
+    player_name: "relayName",
+    champion_stats: championStats,
+    champions: [{ champion_id: 2205 }],
+    matches: [{ match_id: MATCH_ID, queue_id: 486, entry_datetime_utc: "2026-12-16T20:00:00Z" }],
+    mastery: { available: false, reason: "career aggregate carries no mastery data" },
+  };
   return {
-    player: { player_id: PLAYER_ID, name: "relayName", privacy_flag: "public" },
-    captured_at_utc: "2026-12-16T20:00:00Z",
-    champion_stats: [{ queue_id: 486, champion_id: 2205, wins: 3, losses: 2, kills: 30, deaths: 20 }],
-    champions: [{ champion_id: 2205, champion_name: "Cassie" }],
-    matches: [{ match_id: MATCH_ID, champion_id: 2205, win_status: "Winner" }],
-    mastery: { status: "absent", reason: "mcts holds no mastery body" },
+    source: "mcts",
+    authoritative: false,
+    stats_eligible: false,
+    player_id: PLAYER_ID,
+    row_count: championStats.length,
+    champions: championStats,
+    queues: [{ queue_id: 486, sort_order: 1 }],
+    career,
   };
 }
 
@@ -289,13 +300,19 @@ test("the career route serves the fixture lane's career projection", async () =>
   assert.equal(body.player_id, PLAYER_ID);
   assert.equal(body.champion_stats[0].games, 5);
   assert.equal(body.matches[0].match_id, MATCH_ID);
-  assert.equal(stub.calls.at(-1).body.operation, "mcts.player.profile");
+  assert.equal(stub.calls.at(-1).body.operation, "mcts.player.champions");
   assert.deepEqual(stub.calls.at(-1).body.args, [PLAYER_ID]);
+  assert.equal(body.name, "relayName");
+  assert.equal(body.matches[0].entry_datetime, "2026-12-16T20:00:00Z");
+  assert.deepEqual(body.mastery, {
+    status: "absent",
+    reason: "career aggregate carries no mastery data",
+  });
 });
 
 test("the career route marks the sections the relay cannot supply", async () => {
   const payload = careerPayload();
-  delete payload.mastery;
+  delete payload.career.mastery;
   const stub = await startStubRelay(relayAnswering(payload));
   const { base } = await startLane(stub.url);
   const { body } = await request(base, `/players/${PLAYER_ID}/mcts-profile`);
@@ -309,7 +326,7 @@ test("an identity-only career answer is career_unavailable, not an empty career"
   assert.equal(status, 502);
   assert.equal(body.error, "career_unavailable");
   assert.equal(body.reason, "career_not_supplied");
-  assert.equal(body.operation, "mcts.player.profile");
+  assert.equal(body.operation, "mcts.player.champions");
 });
 
 test("a private profile refusal on the career route names the source, not the relay", async () => {
@@ -319,7 +336,7 @@ test("a private profile refusal on the career route names the source, not the re
   assert.equal(status, 502);
   assert.equal(body.error, "career_unavailable");
   assert.equal(body.reason, "source_private_profile");
-  assert.equal(body.operation, "mcts.player.profile");
+  assert.equal(body.operation, "mcts.player.champions");
 });
 
 test("the public profile route projects the relay identity through the fixture shape", async () => {
@@ -335,12 +352,33 @@ test("the public profile route projects the relay identity through the fixture s
   assert.equal(body.dataStatus.source, "mcts");
 });
 
-test("one relay answer projects through both profile routes from a single cached read", async () => {
-  const stub = await startStubRelay(relayAnswering(careerPayload()));
+test("the profile and career routes call their distinct relay operations", async () => {
+  const answers = {
+    "mcts.player.profile": profilePayload(),
+    "mcts.player.champions": careerPayload(),
+  };
+  const stub = await startStubRelay((call, response) => {
+    if (call.path === "/health") {
+      send(response, 200, { status: "ok", lines: { mcts: { state: "running", healthy: true } } });
+      return;
+    }
+    send(response, 200, {
+      ok: true, mode: "real", operation: call.body?.operation,
+      requestId: call.body?.requestId, latencyMs: 1, result: answers[call.body?.operation],
+    });
+  });
   const { base } = await startLane(stub.url);
   const profile = await request(base, `/players/${PLAYER_ID}`);
   const career = await request(base, `/players/${PLAYER_ID}/mcts-profile`);
-  assert.deepEqual({ profile: profile.status, career: career.status, calls: stub.calls.length }, { profile: 200, career: 200, calls: 1 });
+  assert.deepEqual({
+    profile: profile.status,
+    career: career.status,
+    operations: stub.calls.map((call) => call.body.operation),
+  }, {
+    profile: 200,
+    career: 200,
+    operations: ["mcts.player.profile", "mcts.player.champions"],
+  });
 });
 
 test("a privacy refusal is a 404 miss with a reason and no profile body", async () => {
@@ -619,7 +657,7 @@ test("a zero player id is refused before any relay call", async () => {
   const { status, body } = await request(base, "/players/0/mcts-profile");
   assert.equal(status, 400);
   assert.equal(body.value, "0");
-  assert.equal(body.operation, "mcts.player.profile");
+  assert.equal(body.operation, "mcts.player.champions");
   assert.deepEqual(stub.calls, []);
 });
 
@@ -665,7 +703,7 @@ test("a relay VALIDATION_ERROR becomes a 400 naming the operation", async () => 
   const { status, body } = await request(base, `/players/${PLAYER_ID}/mcts-profile`);
   assert.equal(status, 400);
   assert.equal(body.errorCode, "VALIDATION_ERROR");
-  assert.equal(body.operation, "mcts.player.profile");
+  assert.equal(body.operation, "mcts.player.champions");
 });
 
 test("a relay RELAY_OPERATION_FAILED becomes a 502 naming the operation", async () => {
@@ -697,7 +735,7 @@ test("an unreachable relay is a 504 carrying the underlying reason", async () =>
   const { base } = await startLane(await deadRelayUrl());
   const { status, body } = await request(base, `/players/${PLAYER_ID}/mcts-profile`);
   assert.equal(status, 504);
-  assert.equal(body.operation, "mcts.player.profile");
+  assert.equal(body.operation, "mcts.player.champions");
   assert.ok(String(body.detail).length > 0);
 });
 
