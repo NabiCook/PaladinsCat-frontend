@@ -28,12 +28,17 @@ const MATCH_ID = 1283676580;
 /** Values that exist only in the fixture lane, never in a relay response. */
 const FIXTURE_MARKERS = ["SkyeNo1", "mcts-fixture", "mcts-captures"];
 
-/** The four data routes the lane serves, as `[path, operation]`. */
+/** The nine data routes the lane serves, as `[path, operation, args]`. */
 const DATA_ROUTES = [
-  ["/players/16706730", "mcts.player.profile"],
-  ["/players/16706730/mcts-profile", "mcts.player.champions"],
-  ["/players/16706730/matches", "mcts.player.matches"],
-  ["/matches/1283676580", "mcts.match.detail"],
+  ["/players/16706730", "mcts.player.profile", [PLAYER_ID]],
+  ["/players/16706730/mcts-profile", "mcts.player.champions", [PLAYER_ID]],
+  ["/players/16706730/matches", "mcts.player.matches", [PLAYER_ID]],
+  ["/matches/1283676580", "mcts.match.detail", [MATCH_ID]],
+  ["/catalog/profile-classes", "mcts.catalog.profileClasses", []],
+  ["/catalog/profile-class-voice-packs", "mcts.catalog.voicePacks", []],
+  ["/esports/matchups", "mcts.esports.matchups", []],
+  ["/activities/full", "mcts.activities.full", []],
+  ["/players/16706730/activities", "mcts.player.activities", [PLAYER_ID]],
 ];
 
 /** The history column allowlist the archive consumer enforces. */
@@ -197,6 +202,7 @@ function historyPayload(count = 4) {
 function matchPayload() {
   const players = Array.from({ length: 10 }, (_, index) => ({
     player_id: 9000 + index,
+    player_name: "Player " + index,
     champion_id: 2205 + index,
     champion_name: `Champion${index}`,
     task_force: index < 5 ? 1 : 2,
@@ -480,13 +486,19 @@ test("the history route serves a bare marked array, never a rows envelope", asyn
 
 test("history rows carry the mcts marks and nothing outside the allowlist", async () => {
   const stub = await startStubRelay(relayAnswering([
-    historyRow(0, { private_note: "handler-only column", stats_eligible: true, source: "hirez" }),
+    historyRow(0, { private_note: "handler-only column" }),
   ]));
   const { base } = await startLane(stub.url);
   const { body } = await request(base, `/players/${PLAYER_ID}/matches`);
   assert.deepEqual(Object.keys(body[0]).sort(), [...HISTORY_COLUMNS].sort());
   assert.equal(body[0].source, "mcts");
   assert.equal(body[0].stats_eligible, false);
+});
+
+test("a conflicting upstream source cannot be relabelled as MCTS", async () => {
+  const stub = await startStubRelay(relayAnswering([historyRow(0, { stats_eligible: true, source: "hirez" })]));
+  const { base } = await startLane(stub.url);
+  assert.equal((await request(base, '/players/' + PLAYER_ID + '/matches')).status, 502);
 });
 
 test("history paging slices one window so no row is dropped or repeated", async () => {
@@ -794,7 +806,7 @@ test("no data route serves fixture data while the relay is down", async () => {
     const text = JSON.stringify(body);
     for (const marker of FIXTURE_MARKERS) assert.ok(!text.includes(marker), `${path} served ${marker}`);
   }
-  assert.deepEqual(seen, [504, 504, 504, 504]);
+  assert.deepEqual(seen, [504, 504, 504, 504, 504, 504, 504, 504, 504]);
 });
 
 test("no data route answers with a rows envelope any more", async () => {
@@ -824,4 +836,289 @@ test("a non-GET request is refused without touching the relay", async () => {
   const response = await fetch(`${base}/players/${PLAYER_ID}/mcts-profile`, { method: "POST" });
   assert.equal(response.status, 405);
   assert.deepEqual(stub.calls, []);
+});
+
+/** The relay's `mcts.catalog.profileClasses` answer: two marked class rows. */
+function profileClassesPayload() {
+  return {
+    source: "mcts",
+    stats_eligible: false,
+    authoritative: false,
+    class_count: 2,
+    classes: [
+      { profile_id: 1, class_name: "Front Line", class_msg_id: "Class_FrontLine", desc_msg_id: 10 },
+      { profile_id: 2, class_name: "Damage", class_msg_id: "Class_Damage", desc_msg_id: null },
+    ],
+  };
+}
+
+/** The relay's `mcts.catalog.voicePacks` answer: one marked voice pack row. */
+function voicePacksPayload() {
+  const packs = [{
+    item_id: 12,
+    item_type_value_id: 3,
+    item_subtype_value_id: null,
+    quality_value_id: 4,
+    icon_id: 5,
+    name_msg_id: 6,
+    desc_msg_id: 7,
+    required_level: 0,
+    use_leveling_flag: true,
+    obtainability: 1,
+  }];
+  return {
+    source: "mcts",
+    stats_eligible: false,
+    authoritative: false,
+    voice_pack_count: packs.length,
+    voice_packs: packs,
+  };
+}
+
+/** The relay's `mcts.esports.matchups` answer: one event, one matchup, no teams. */
+function esportsPayload() {
+  const events = [{ esports_event_id: 7, active_flag: true, event_type_value_id: 2, max_picks: 3, name: "Event" }];
+  const matchups = [{
+    esports_matchup_id: 11,
+    esports_event_id: 7,
+    season_number: 1,
+    round_type_value_id: 2,
+    grouping_number: 1,
+    featured_flag: false,
+    start_datetime: "2026-12-01T00:00:00Z",
+    pick_count_1: 0,
+    pick_count_2: 0,
+    pick_count_split: false,
+    team_1: { team_id: 21, abbreviation: "AAA", name: "Team A" },
+    team_2: { team_id: 22, abbreviation: "BBB", name: "Team B" },
+    winner_team_id: null,
+  }];
+  return {
+    source: "mcts",
+    stats_eligible: false,
+    authoritative: false,
+    event_count: events.length,
+    events,
+    matchup_count: matchups.length,
+    matchups,
+    team_count: 0,
+    teams: [],
+  };
+}
+
+/** The relay's `mcts.activities.full` answer: one activity in one goal group. */
+function fullActivitiesPayload() {
+  const activities = [{
+    activity_id: 5,
+    activity_goal_group_id: 3,
+    active_flag: true,
+    activity_type_value_id: 1,
+    category_value_id: 2,
+    name_msg_id: 3,
+    title_msg_id: 4,
+    desc_msg_id: 5,
+    display_order: 1,
+  }];
+  const goalGroups = [{ activity_goal_group_id: 3, type_value_id: 1, ui_category_value_id: 2, goals: [], precursors: [] }];
+  return {
+    source: "mcts",
+    stats_eligible: false,
+    authoritative: false,
+    activity_count: activities.length,
+    activities,
+    goal_group_count: goalGroups.length,
+    goal_groups: goalGroups,
+  };
+}
+
+/** The relay's `mcts.player.activities` answer once the source serves it. */
+function playerActivitiesPayload() {
+  const goals = [{
+    activity_goal_id: 9,
+    activity_id: 5,
+    activity_goal_group_id: 3,
+    count: 4,
+    active_flag: true,
+    episode: 1,
+  }];
+  return { source: "mcts", stats_eligible: false, authoritative: false, player_id: PLAYER_ID, goal_count: goals.length, goals };
+}
+
+/** Every new operation's positive answer, keyed by operation name. */
+const NEW_READ_PAYLOADS = {
+  "mcts.catalog.profileClasses": profileClassesPayload,
+  "mcts.catalog.voicePacks": voicePacksPayload,
+  "mcts.esports.matchups": esportsPayload,
+  "mcts.activities.full": fullActivitiesPayload,
+  "mcts.player.activities": playerActivitiesPayload,
+};
+
+/** A relay that answers each operation from `NEW_READ_PAYLOADS`. */
+function relayByOperation() {
+  return (call, response) => {
+    const operation = call.body?.operation;
+    const reply = (result) => send(response, 200, {
+      ok: true, mode: "real", operation, requestId: call.body?.requestId, latencyMs: 1, result,
+    });
+    if (call.path === "/health") {
+      send(response, 200, { lines: { mcts: { state: "ready", healthy: true, stopReason: null, activeIdentities: 1 } } });
+      return;
+    }
+    const payload = NEW_READ_PAYLOADS[operation];
+    if (!payload) {
+      send(response, 200, { ok: true, mode: "real", operation, requestId: call.body?.requestId, latencyMs: 1, result: null });
+      return;
+    }
+    reply(payload());
+  };
+}
+
+test("the lane serves all nine mapped reads under the relay's own operations", () => {
+  assert.equal(DATA_ROUTES.length, 9);
+  assert.deepEqual(DATA_ROUTES.map(([, operation]) => operation), [
+    "mcts.player.profile",
+    "mcts.player.champions",
+    "mcts.player.matches",
+    "mcts.match.detail",
+    "mcts.catalog.profileClasses",
+    "mcts.catalog.voicePacks",
+    "mcts.esports.matchups",
+    "mcts.activities.full",
+    "mcts.player.activities",
+  ]);
+});
+
+/** The coverage each new route reports, matching the relay contract's grouping. */
+const COVERAGE_BY_PATH = Object.freeze({
+  "/catalog/profile-classes": "catalog",
+  "/catalog/profile-class-voice-packs": "catalog",
+  "/esports/matchups": "esports",
+  "/activities/full": "activities",
+  "/players/16706730/activities": "activities",
+});
+
+for (const [path, operation, args] of DATA_ROUTES.slice(4)) {
+  test(`${path} sends ${operation} with its validated arguments`, async () => {
+    const stub = await startStubRelay(relayByOperation());
+    const { base } = await startLane(stub.url);
+    const { status, body, headers } = await request(base, path);
+    assert.equal(status, 200);
+    assert.equal(stub.calls.length, 1);
+    assert.equal(stub.calls[0].body.operation, operation);
+    assert.deepEqual(stub.calls[0].body.args, args);
+    assert.equal(headers.get("x-mcts-coverage"), COVERAGE_BY_PATH[path]);
+    assert.equal(body.source, "mcts");
+    assert.equal(body.stats_eligible, false);
+    assert.equal(body.authoritative, false);
+  });
+}
+
+test("a collection whose declared count disagrees with its rows is refused", async () => {
+  const payload = profileClassesPayload();
+  payload.class_count = 3;
+  const stub = await startStubRelay(relayAnswering(payload));
+  const { base } = await startLane(stub.url);
+  const { status, body } = await request(base, "/catalog/profile-classes");
+  assert.equal(status, 502);
+  assert.equal(body.errorCode, "RELAY_BAD_RESULT");
+  assert.equal(body.operation, "mcts.catalog.profileClasses");
+  assert.match(body.error, /class_count 3 does not match 2 rows/);
+});
+
+test("a collection with a repeated row key is refused", async () => {
+  const payload = voicePacksPayload();
+  payload.voice_packs.push({ ...payload.voice_packs[0] });
+  payload.voice_pack_count = 2;
+  const stub = await startStubRelay(relayAnswering(payload));
+  const { base } = await startLane(stub.url);
+  const { status, body } = await request(base, "/catalog/profile-class-voice-packs");
+  assert.equal(status, 502);
+  assert.match(body.error, /repeats item_id 12/);
+});
+
+test("a reply without the wrapper's non-authoritative marks is refused", async () => {
+  const payload = esportsPayload();
+  payload.stats_eligible = true;
+  const stub = await startStubRelay(relayAnswering(payload));
+  const { base } = await startLane(stub.url);
+  const { status, body } = await request(base, "/esports/matchups");
+  assert.equal(status, 502);
+  assert.match(body.error, /not marked non-authoritative/);
+});
+
+test("a reply whose nested goal-group count disagrees is refused", async () => {
+  const payload = fullActivitiesPayload();
+  payload.goal_group_count = 2;
+  const stub = await startStubRelay(relayAnswering(payload));
+  const { base } = await startLane(stub.url);
+  const { status, body } = await request(base, "/activities/full");
+  assert.equal(status, 502);
+  assert.match(body.error, /goal_group_count 2 does not match 1 rows/);
+});
+
+test("a reply that is not an envelope object is refused", async () => {
+  const stub = await startStubRelay(relayAnswering([profileClassesPayload()]));
+  const { base } = await startLane(stub.url);
+  const { status, body } = await request(base, "/catalog/profile-classes");
+  assert.equal(status, 502);
+  assert.match(body.error, /is not an envelope object/);
+});
+
+test("player activities echoes the requested id and never another player's rows", async () => {
+  const payload = playerActivitiesPayload();
+  payload.player_id = PLAYER_ID + 1;
+  const stub = await startStubRelay(relayAnswering(payload));
+  const { base } = await startLane(stub.url);
+  const { status, body } = await request(base, `/players/${PLAYER_ID}/activities`);
+  assert.equal(status, 502);
+  assert.match(body.error, /does not own playerId/);
+});
+
+test("player activities reports the relay's upstream failure instead of an empty collection", async () => {
+  const stub = await startStubRelay(relayRefusing(502, "RELAY_OPERATION_FAILED", "failure-marked reply"));
+  const { base } = await startLane(stub.url);
+  const { status, body } = await request(base, `/players/${PLAYER_ID}/activities`);
+  assert.equal(status, 502);
+  assert.equal(body.errorCode, "RELAY_OPERATION_FAILED");
+  assert.equal(body.operation, "mcts.player.activities");
+  assert.equal(stub.calls.length, 1);
+});
+
+test("a malformed player activities id is refused before any relay call", async () => {
+  const stub = await startStubRelay(relayByOperation());
+  const { base } = await startLane(stub.url);
+  for (const segment of ["0", "-1", "1.5", "abc"]) {
+    const { status, body } = await request(base, `/players/${segment}/activities`);
+    assert.equal(status, 400, `segment ${segment}`);
+    assert.equal(body.value, segment);
+    assert.equal(body.operation, "mcts.player.activities");
+  }
+  assert.deepEqual(stub.calls, []);
+});
+
+test("player-scoped activity reads never share a cache entry across ids", async () => {
+  const stub = await startStubRelay((call, response) => {
+    const id = call.body?.args?.[0];
+    send(response, 200, {
+      ok: true, mode: "real", operation: call.body?.operation, requestId: call.body?.requestId, latencyMs: 1,
+      result: { ...playerActivitiesPayload(), player_id: id },
+    });
+  });
+  const { base } = await startLane(stub.url);
+  await request(base, `/players/${PLAYER_ID}/activities`);
+  await request(base, `/players/${PLAYER_ID + 1}/activities`);
+  await request(base, `/players/${PLAYER_ID}/activities`);
+  assert.equal(stub.calls.length, 2);
+});
+
+test("the no-argument catalogue read is cached under its own operation", async () => {
+  const stub = await startStubRelay(relayByOperation());
+  const { base } = await startLane(stub.url);
+  await request(base, "/catalog/profile-classes");
+  await request(base, "/catalog/profile-classes");
+  assert.equal(stub.calls.length, 1);
+  const { body } = await request(base, "/_mcts/provenance");
+  assert.equal(body.operation, "mcts.catalog.profileClasses");
+  assert.equal(body.cached, true);
+  assert.equal(body.coverage, "catalog");
 });

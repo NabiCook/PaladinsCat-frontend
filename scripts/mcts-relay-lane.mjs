@@ -41,11 +41,13 @@ import { fileURLToPath } from "node:url";
 import {
   DATA_STATUS,
   mapHistoryEnvelope,
-  mapMatchEnvelope,
   mapMctsProfileEnvelope,
   mapProfileEnvelope,
   matchEnvelopeFromPayload,
 } from "./mcts-test-api.mjs";
+import { checkMarkers, normalizeCareer, normalizeDetail, normalizeLoadouts, utc, integer } from "./mcts-live-data.mjs";
+import { aggregateCapture, tempestCapture } from "./mcts-captures.mjs";
+import { historyStore } from "./mcts-history-store.mjs";
 
 const LOOPBACK = "127.0.0.1";
 const DEFAULT_PORT = 3311;
@@ -69,10 +71,65 @@ const HISTORY_PAGE_MAX = 50;
 /** The relay's MCTS read operations, exactly as `POST /v1/call` names them. */
 const OPERATION = Object.freeze({
   profile: "mcts.player.profile",
+  loadouts: "mcts.player.loadouts",
   champions: "mcts.player.champions",
   matches: "mcts.player.matches",
   matchDetail: "mcts.match.detail",
+  profileClasses: "mcts.catalog.profileClasses",
+  voicePacks: "mcts.catalog.voicePacks",
+  esportsMatchups: "mcts.esports.matchups",
+  fullActivities: "mcts.activities.full",
+  playerActivities: "mcts.player.activities",
 });
+
+/**
+ * The relay's catalogue and activity reads, each with the collection it must
+ * declare and the row key that may not repeat.
+ * refs: contracts/mcts-read-projections.json frontend_routes fields
+ */
+const COLLECTION_ROUTES = Object.freeze([
+  {
+    path: "/catalog/profile-classes",
+    operation: OPERATION.profileClasses,
+    coverage: "catalog",
+    count: "class_count",
+    rows: "classes",
+    key: "profile_id",
+    extra: [],
+  },
+  {
+    path: "/catalog/profile-class-voice-packs",
+    operation: OPERATION.voicePacks,
+    coverage: "catalog",
+    count: "voice_pack_count",
+    rows: "voice_packs",
+    key: "item_id",
+    extra: [],
+  },
+  {
+    path: "/esports/matchups",
+    operation: OPERATION.esportsMatchups,
+    coverage: "esports",
+    count: "matchup_count",
+    rows: "matchups",
+    key: "esports_matchup_id",
+    extra: [
+      { count: "event_count", rows: "events", key: "esports_event_id" },
+      { count: "team_count", rows: "teams", key: null },
+    ],
+  },
+  {
+    path: "/activities/full",
+    operation: OPERATION.fullActivities,
+    coverage: "activities",
+    count: "activity_count",
+    rows: "activities",
+    key: "activity_id",
+    extra: [
+      { count: "goal_group_count", rows: "goal_groups", key: "activity_goal_group_id" },
+    ],
+  },
+]);
 
 /** Career sections the private profile route must state explicitly. */
 const CAREER_SECTIONS = Object.freeze(["champion_stats", "champions", "matches", "mastery"]);
@@ -112,6 +169,7 @@ const ROUTE_ID = /^[1-9]\d{0,11}$/;
 
 const PROFILE_ROUTE = /^\/players\/([^/]+)\/mcts-profile$/;
 const HISTORY_ROUTE = /^\/players\/([^/]+)\/matches$/;
+const PLAYER_ACTIVITIES_PATH = /^\/players\/([^/]+)\/activities$/;
 const PUBLIC_PROFILE_ROUTE = /^\/players\/([^/]+)$/;
 /**
  * The match-id route accepts a numeric segment only. A non-numeric segment
@@ -270,22 +328,22 @@ function failureReason(cause, timeoutMs) {
 }
 
 /**
- * One relay read: `POST /v1/call` with the operation, its single id argument and
- * a fresh request id.
+ * One relay read: `POST /v1/call` with the operation, its validated argument
+ * array and a fresh request id.
  * Contract: returns the operation's `result` and the request id that produced
  * it; every other outcome throws a `RelayFailure` that names the operation.
  * refs: hirez-relay-rust POST /v1/call `{operation, args, requestId}` ->
  *       `{ok, mode, operation, requestId, latencyMs, result}`
- * I/O types: `id: number -> Promise<{result: unknown, requestId: string}>`
+ * I/O types: `operation: string, args: number[] -> Promise<{result, requestId}>`
  */
-async function callRelay(relayUrl, operation, id, timeoutMs) {
+async function callRelay(relayUrl, operation, args, timeoutMs) {
   const requestId = randomUUID();
   let response;
   try {
     response = await fetch(`${relayUrl}/v1/call`, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify({ operation, args: [id], requestId }),
+      body: JSON.stringify({ operation, args, requestId }),
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (cause) {
@@ -406,6 +464,16 @@ function projectHistoryRow(row, playerId) {
   if (typeof served.dodged !== "boolean") {
     return { failure: malformed("relay history row carries no dodged flag") };
   }
+  try {
+    checkMarkers(row);
+    served.entry_datetime = utc(served.entry_datetime);
+    for (const key of ["duration_seconds","champion_id","kills","deaths","assists","damage_done","healing","gold_earned"]) {
+      if (served[key] != null) integer(served[key]);
+    }
+    if (served.win_status != null && !["Winner","Loser"].includes(served.win_status)) throw new Error("Invalid outcome");
+  } catch (error) {
+    return { failure: malformed(error.message) };
+  }
   return { row: served };
 }
 
@@ -419,6 +487,10 @@ function projectHistoryRow(row, playerId) {
  * I/O types: `result: unknown, playerId: number -> {rows} | {failure}`
  */
 function historyWindow(result, playerId) {
+  if (!Array.isArray(result) && result && (result.player_id != null && Number(result.player_id) !== playerId ||
+      result.row_count != null && result.row_count !== result.rows?.length)) {
+    return { failure: malformed("relay history owner or count mismatch") };
+  }
   const source = Array.isArray(result) ? result : Array.isArray(result?.rows) ? result.rows : null;
   if (!source) {
     return { failure: malformed("relay history result carries no row array") };
@@ -515,19 +587,28 @@ function normalizeIdentity(result) {
  */
 function projectPublicProfile(result, playerId) {
   try {
+    checkMarkers(result);
+    checkMarkers(result.player);
+    if (result.player.private || result.player.private_profile || result.player.privacy_flag || result.private ||
+        (result.player.player_id != null && Number(result.player.player_id) !== playerId)) {
+      return { failure: malformed("Unexpected private or mismatched profile") };
+    }
     const projected = mapProfileEnvelope(normalizeIdentity(result));
     if (projected.player.id !== playerId) {
       return { failure: malformed(`relay profile identity ${projected.player.id} does not own playerId ${playerId}`) };
     }
     const player = { ...projected.player };
     const avatar = result?.player?.avatar;
+    if (!player.name.trim()) throw new Error("Blank player name");
     if (typeof avatar === "string" && avatar.trim()) player.avatar = avatar.trim();
+    if (player.avatar_id == null && Number.isSafeInteger(result.player.avatar_id) && result.player.avatar_id > 0) {
+      player.avatar_id = result.player.avatar_id;
+    }
     return {
       body: {
         ...DATA_STATUS,
         player,
         dataStatus: projected.dataStatus,
-        provenance: projected.provenance,
       },
     };
   } catch (error) {
@@ -566,7 +647,7 @@ function projectCareer(result, playerId) {
       return { failure: malformed(`relay career identity ${body.player_id} does not own playerId ${playerId}`) };
     }
     if (missing.length) body.unavailable = missing;
-    return { body };
+    return { body: normalizeCareer(body, result) };
   } catch (error) {
     return { failure: malformed(`relay career result is not projectable: ${error.message}`) };
   }
@@ -610,9 +691,11 @@ function scoreboardGap(envelope, matchId) {
   const forces = { 1: 0, 2: 0 };
   for (const player of envelope.players) {
     if (!player || typeof player !== "object") return "players";
-    if (!ROUTE_ID.test(String(player.player_id ?? ""))) return "players[].player_id";
-    if (ids.has(String(player.player_id))) return "players[].player_id";
-    ids.add(String(player.player_id));
+    if (player.player_id !== 0) {
+      if (!ROUTE_ID.test(String(player.player_id ?? ""))) return "players[].player_id";
+      if (ids.has(String(player.player_id))) return "players[].player_id";
+      ids.add(String(player.player_id));
+    }
     if (player.task_force !== 1 && player.task_force !== 2) return "players[].task_force";
     forces[player.task_force] += 1;
   }
@@ -637,6 +720,8 @@ function scoreboardGap(envelope, matchId) {
 function projectMatch(result, matchId) {
   let envelope;
   try {
+    checkMarkers(result);
+    if (result.matches && result.matches.length !== 1) throw new Error("Ambiguous detail");
     envelope = matchEnvelopeFromPayload(result);
   } catch (error) {
     return { failure: matchUnprojectable("match", error.message) };
@@ -644,7 +729,7 @@ function projectMatch(result, matchId) {
   const gap = scoreboardGap(envelope, matchId);
   if (gap) return { failure: matchUnprojectable(gap) };
   try {
-    return { body: mapMatchEnvelope(envelope) };
+    return { body: normalizeDetail(envelope, matchId) };
   } catch (error) {
     return { failure: matchUnprojectable("match", error.message) };
   }
@@ -717,6 +802,8 @@ async function healthAnswer(relayUrl, timeoutMs) {
  */
 function createLaneRuntime(options) {
   const { relayUrl, timeoutMs, cacheTtlMs, now } = options;
+  const history = options.historyFile ? historyStore(options.historyFile, relayUrl) : null;
+  const observed = new WeakMap();
   const cache = new Map();
   const inFlight = new Map();
   const windows = new Map();
@@ -724,8 +811,8 @@ function createLaneRuntime(options) {
   let chain = Promise.resolve();
   let lastCall = null;
 
-  function key(operation, id) {
-    return `${generation}|${operation}|${id}`;
+  function key(operation, args) {
+    return `${generation}|${operation}|${args.join(",")}`;
   }
 
   function summary(operation, entry, coverage, cached) {
@@ -758,7 +845,7 @@ function createLaneRuntime(options) {
     return entry;
   }
 
-  function enqueue(cacheKey, operation, id, coverage, validate) {
+  function enqueue(cacheKey, operation, args, coverage, validate) {
     const run = async () => {
       const hit = cache.get(cacheKey);
       if (hit && hit.expiresAt > now()) {
@@ -770,8 +857,13 @@ function createLaneRuntime(options) {
       const readAt = new Date(now()).toISOString();
       let answer;
       try {
-        answer = await callRelay(relayUrl, operation, id, timeoutMs);
+        answer = await callRelay(relayUrl, operation, args, timeoutMs);
       } catch (error) {
+        if (error.privacyRefused || error.publicMiss) {
+          if (operation.startsWith("mcts.player.")) history?.purge(args[0]);
+          cache.clear();
+          windows.clear();
+        }
         if (error instanceof RelayFailure && error.transportFailure) {
           generation += 1;
           cache.clear();
@@ -781,6 +873,7 @@ function createLaneRuntime(options) {
       }
       const failure = validate ? validate(answer.result) : null;
       if (failure) throw refusal(failure.status, operation, failure.body);
+      if (answer.result && typeof answer.result === "object") observed.set(answer.result, readAt);
       const entry = {
         result: answer.result,
         requestId: answer.requestId,
@@ -797,14 +890,16 @@ function createLaneRuntime(options) {
   }
 
   /**
-   * Read one operation for one id through the cache.
+   * Read one operation for one validated argument array through the cache.
    * Contract: returns the operation's `result`; a cached or coalesced answer is
    * marked `cached` in the provenance record; the validator decides what counts
-   * as malformed, and a malformed answer is dropped from the cache.
-   * I/O types: `operation, id, coverage: string, validate? -> Promise<unknown>`
+   * as malformed, and a malformed answer is dropped from the cache. The cache
+   * key carries the operation and every argument, so two ids never share an
+   * entry and a no-argument read never collides with a player-scoped one.
+   * I/O types: `operation, args: number[], coverage: string, validate? -> Promise<unknown>`
    */
-  async function read(operation, id, coverage, validate) {
-    const cacheKey = key(operation, id);
+  async function read(operation, args, coverage, validate) {
+    const cacheKey = key(operation, args);
     const pending = inFlight.get(cacheKey);
     if (pending) {
       const entry = check(await pending, cacheKey, operation, validate);
@@ -817,7 +912,7 @@ function createLaneRuntime(options) {
       lastCall = summary(operation, entry, coverage, true);
       return entry.result;
     }
-    const task = enqueue(cacheKey, operation, id, coverage, validate);
+    const task = enqueue(cacheKey, operation, args, coverage, validate);
     inFlight.set(cacheKey, task);
     try {
       return (await task).result;
@@ -829,6 +924,10 @@ function createLaneRuntime(options) {
   return {
     relayUrl,
     previewApiUrl: options.previewApiUrl,
+    history,
+    observed,
+    matchFile: options.matchFile,
+    careerFile: options.careerFile,
     timeoutMs,
     read,
     /** The last upstream read's safe diagnostics; no id, token or payload body. */
@@ -844,11 +943,11 @@ function createLaneRuntime(options) {
       };
     },
     /** The window the current traversal is paging over, if any. */
-    window(operation, id) {
-      return windows.get(key(operation, id)) ?? null;
+    window(operation, args) {
+      return windows.get(key(operation, args)) ?? null;
     },
-    rememberWindow(operation, id, rows) {
-      windows.set(key(operation, id), rows);
+    rememberWindow(operation, args, rows) {
+      windows.set(key(operation, args), rows);
     },
   };
 }
@@ -862,17 +961,22 @@ function createLaneRuntime(options) {
  * history.
  * I/O types: `runtime, id: number, params: URLSearchParams -> {page, windowRows}`
  */
-async function historyAnswer(runtime, id, params) {
+async function historyAnswer(runtime, id, params, older = false) {
   const limit = pageParam(params, "limit", HISTORY_PAGE_LIMIT, 1, HISTORY_PAGE_MAX);
   const offset = pageParam(params, "offset", 0, 0, Number.MAX_SAFE_INTEGER);
   const result = await runtime.read(
     OPERATION.matches,
-    id,
+    [id],
     "window",
     (value) => historyWindow(value, id).failure ?? null,
   );
-  const { rows } = historyWindow(result, id);
-  const previous = runtime.window(OPERATION.matches, id);
+  const { rows: recent } = historyWindow(result, id);
+  runtime.history?.save(id, recent, runtime.observed.get(result));
+  const scoped = older ? "retained" : OPERATION.matches;
+  const projected = older ? historyWindow(runtime.history.older(id, recent), id) : { rows: recent };
+  if (projected.failure) throw refusal(502, OPERATION.matches, projected.failure.body);
+  const { rows } = projected;
+  const previous = runtime.window(scoped, [id]);
   if (previous && offset > 0 && !sameWindow(previous, rows)) {
     throw refusal(409, OPERATION.matches, {
       error: "history_snapshot_changed",
@@ -881,9 +985,87 @@ async function historyAnswer(runtime, id, params) {
       errorCode: "HISTORY_SNAPSHOT_CHANGED",
     });
   }
-  runtime.rememberWindow(OPERATION.matches, id, rows);
+  runtime.rememberWindow(scoped, [id], rows);
   return { page: rows.slice(offset, offset + limit), windowRows: rows.length };
 }
+
+/**
+ * One declared collection inside a relay envelope, or the reason it cannot be
+ * served: the array must be present, the declared count must equal its length,
+ * and every row must carry a distinct positive integer key. A collection whose
+ * key is `null` (an upstream-empty set the wrapper may not populate) is checked
+ * for presence and emptiness only.
+ * I/O types: `value: object, spec: {count, rows, key}, operation: string -> string | null`
+ */
+function collectionGap(value, spec, operation) {
+  const rows = value[spec.rows];
+  if (!Array.isArray(rows)) {
+    return `${operation} result carries no ${spec.rows} array`;
+  }
+  if (!Number.isSafeInteger(value[spec.count]) || value[spec.count] !== rows.length) {
+    return `${operation} ${spec.count} ${JSON.stringify(value[spec.count])} does not match ${rows.length} rows`;
+  }
+  if (spec.key == null) return null;
+  const seen = new Set();
+  for (const row of rows) {
+    if (!row || typeof row !== "object" || Array.isArray(row)) {
+      return `${operation} ${spec.rows} row is not an object`;
+    }
+    const key = row[spec.key];
+    if (!Number.isSafeInteger(key) || key <= 0) {
+      return `${operation} ${spec.rows} row carries no ${spec.key}`;
+    }
+    if (seen.has(key)) {
+      return `${operation} ${spec.rows} repeats ${spec.key} ${key}`;
+    }
+    seen.add(key);
+  }
+  return null;
+}
+
+/**
+ * Validate one catalogue or activity envelope the wrapper produced.
+ * Contract: the non-authoritative marks must be the wrapper's own literals, and
+ * every declared collection must agree with its rows; a player-scoped reply
+ * must echo the requested id. Anything else is malformed, never a partial body.
+ * refs: mcts_wrapper/rust/src/reads.rs envelope(), project_full_activities,
+ *       project_player_activities
+ * I/O types: `result: unknown, route: object, playerId?: number -> failure | null`
+ */
+function projectCollection(result, route, playerId = null) {
+  if (!result || typeof result !== "object" || Array.isArray(result)) {
+    return malformed(`${route.operation} result is not an envelope object`);
+  }
+  if (result.source !== DATA_STATUS.source) {
+    return malformed(`${route.operation} result is not marked source ${DATA_STATUS.source}`);
+  }
+  if (result.stats_eligible !== false || result.authoritative !== false) {
+    return malformed(`${route.operation} result is not marked non-authoritative`);
+  }
+  if (playerId != null && Number(result.player_id) !== playerId) {
+    return malformed(`${route.operation} identity ${result.player_id} does not own playerId ${playerId}`);
+  }
+  const gap = collectionGap(result, route, route.operation)
+    ?? (route.extra ?? []).map((spec) => collectionGap(result, spec, route.operation))
+      .find((reason) => reason != null)
+    ?? null;
+  return gap ? malformed(gap) : null;
+}
+
+/**
+ * `GET /players/:id/activities`: the caller's own goal rows, or the relay's
+ * explicit upstream failure. The operation is callable but the archived reply
+ * is a failure marker, so a refusal is reported as the relay sent it and never
+ * turned into an empty collection.
+ * refs: contracts/mcts-read-projections.json mcts.player.activities
+ */
+const PLAYER_ACTIVITIES_ROUTE = Object.freeze({
+  operation: OPERATION.playerActivities,
+  coverage: "activities",
+  count: "goal_count",
+  rows: "goals",
+  key: "activity_goal_id",
+});
 
 /**
  * Serve one loopback request.
@@ -918,14 +1100,66 @@ async function handleRequest(request, response, runtime) {
     return;
   }
 
+  const collection = COLLECTION_ROUTES.find((route) => route.path === pathname);
+  if (collection) {
+    const result = await runtime.read(
+      collection.operation,
+      [],
+      collection.coverage,
+      (value) => projectCollection(value, collection),
+    );
+    sendJson(response, 200, result, { "x-mcts-coverage": collection.coverage });
+    return;
+  }
+
+  const activitiesMatch = PLAYER_ACTIVITIES_PATH.exec(pathname);
+  if (activitiesMatch) {
+    const id = routeId(activitiesMatch[1], "playerId", OPERATION.playerActivities);
+    const result = await runtime.read(
+      OPERATION.playerActivities,
+      [id],
+      PLAYER_ACTIVITIES_ROUTE.coverage,
+      (value) => projectCollection(value, PLAYER_ACTIVITIES_ROUTE, id),
+    );
+    sendJson(response, 200, result, { "x-mcts-coverage": PLAYER_ACTIVITIES_ROUTE.coverage });
+    return;
+  }
+
+  // A supported public profile is the admission check for every local
+  // player section, including retained observations and local controls.
+  const section = /^\/(?:archive\/)?players\/(\d+)\/(matches|mcts-profile|loadouts)$/.exec(pathname);
+  if (runtime.history && section) {
+    const id = routeId(section[1], "playerId", OPERATION.profile);
+    await publicIdentity(runtime, id);
+  }
+  const loadouts = /^\/players\/(\d+)\/loadouts$/.exec(pathname);
+  if (loadouts) {
+    const id = routeId(loadouts[1], "playerId", OPERATION.loadouts);
+    const result = await runtime.read(OPERATION.loadouts, [id], "loadouts", value => {
+      try { normalizeLoadouts(value, id); return null; }
+      catch (error) { return malformed(error.message); }
+    });
+    return sendJson(response, 200, normalizeLoadouts(result, id));
+  }
   const profileMatch = PROFILE_ROUTE.exec(pathname);
   if (profileMatch) {
     const id = routeId(profileMatch[1], "playerId", OPERATION.champions);
+    if (url.searchParams.has("reference")) {
+      if (url.searchParams.get("reference") !== "capture" || !runtime.careerFile || !runtime.history) {
+        return sendJson(response, 404, { error: "No career reference" });
+      }
+      let result;
+      try { result = aggregateCapture(runtime.careerFile, id); }
+      catch { return sendJson(response, 404, { error: "No matching career capture" }); }
+      const projection = projectCareer(result, id);
+      if (projection.failure) return sendJson(response, 502, projection.failure.body);
+      return sendJson(response, 200, { ...projection.body, previewReference: "MCTS capture" });
+    }
     let result;
     try {
       result = await runtime.read(
         OPERATION.champions,
-        id,
+        [id],
         "career",
         (value) => projectCareer(value, id).failure ?? null,
       );
@@ -945,12 +1179,13 @@ async function handleRequest(request, response, runtime) {
     return;
   }
 
-  const historyMatch = HISTORY_ROUTE.exec(pathname);
+  const older = Boolean(runtime.history && pathname.startsWith("/archive/"));
+  const historyMatch = HISTORY_ROUTE.exec(older ? pathname.slice("/archive".length) : pathname);
   if (historyMatch) {
     const id = routeId(historyMatch[1], "playerId", OPERATION.matches);
-    const { page, windowRows } = await historyAnswer(runtime, id, url.searchParams);
+    const { page, windowRows } = await historyAnswer(runtime, id, url.searchParams, older);
     sendJson(response, 200, page, {
-      "x-mcts-coverage": "window",
+      "x-mcts-coverage": older ? "retained" : "window",
       "x-mcts-row-count": String(page.length),
       "x-mcts-window-count": String(windowRows),
     });
@@ -960,13 +1195,31 @@ async function handleRequest(request, response, runtime) {
   const matchMatch = MATCH_ROUTE.exec(pathname);
   if (matchMatch) {
     const id = routeId(matchMatch[1], "matchId", OPERATION.matchDetail);
-    const result = await runtime.read(
-      OPERATION.matchDetail,
-      id,
-      "detail",
-      (value) => projectMatch(value, id).failure ?? null,
-    );
-    sendJson(response, 200, projectMatch(result, id).body);
+    if (url.searchParams.has("reference")) {
+      if (url.searchParams.get("reference") !== "tempest" || !runtime.matchFile) {
+        return sendJson(response, 404, { error: "No match reference" });
+      }
+      let result;
+      try { result = tempestCapture(runtime.matchFile, id); }
+      catch { return sendJson(response, 404, { error: "No matching match reference" }); }
+      const { body, failure } = projectMatch(result, id);
+      if (failure) return sendJson(response, 502, failure.body);
+      body.previewReference = body.dataStatus.reference = "Tempest Stats";
+      return sendJson(response, 200, body);
+    }
+    try {
+      const result = await runtime.read(OPERATION.matchDetail, [id], "detail",
+        (value) => projectMatch(value, id).failure ?? null);
+      sendJson(response, 200, projectMatch(result, id).body);
+    } catch (error) {
+      const player = url.searchParams.get("player");
+      if (runtime.history && ROUTE_ID.test(player) && error.status === 502 && !error.privacyRefused) {
+        // A public personal summary is never a replacement scoreboard.
+        const summary = await personalSummary(runtime, Number(player), id).catch(() => null);
+        if (summary) error.body.summary = summary;
+      }
+      throw error;
+    }
     return;
   }
 
@@ -975,12 +1228,7 @@ async function handleRequest(request, response, runtime) {
     const id = routeId(publicProfileMatch[1], "playerId", OPERATION.profile);
     let result;
     try {
-      result = await runtime.read(
-        OPERATION.profile,
-        id,
-        "profile",
-        (value) => projectPublicProfile(value, id).failure ?? null,
-      );
+      result = await publicIdentity(runtime, id);
     } catch (error) {
       if (error instanceof RelayFailure && error.privacyRefused) {
         // A privacy refusal is not a public miss you may convert into data, and
@@ -1007,7 +1255,7 @@ async function handleRequest(request, response, runtime) {
       }
       throw error;
     }
-    sendJson(response, 200, projectPublicProfile(result, id).body);
+    sendJson(response, 200, { ...projectPublicProfile(result, id).body, observed_at: runtime.observed.get(result) });
     return;
   }
 
@@ -1023,13 +1271,14 @@ async function handleRequest(request, response, runtime) {
  */
 export function createMctsRelayLaneServer(options = {}) {
   const runtime = createLaneRuntime({
+    historyFile: options.historyFile, careerFile: options.careerFile, matchFile: options.matchFile,
     relayUrl: resolveRelayUrl(options.relayUrl ?? process.env.MCTS_RELAY_URL ?? DEFAULT_RELAY_URL),
     previewApiUrl: options.previewApiUrl ? resolveRelayUrl(options.previewApiUrl) : null,
     timeoutMs: options.timeoutMs ?? RELAY_TIMEOUT_MS,
     cacheTtlMs: options.cacheTtlMs ?? CACHE_TTL_MS,
     now: options.now ?? Date.now,
   });
-  return createServer((request, response) => {
+  const server = createServer((request, response) => {
     handleRequest(request, response, runtime).catch((error) => {
       if (response.headersSent) {
         response.destroy();
@@ -1046,6 +1295,21 @@ export function createMctsRelayLaneServer(options = {}) {
       });
     });
   });
+  server.once("close", () => runtime.history?.close());
+  return server;
+}
+
+function publicIdentity(runtime, id) {
+  return runtime.read(OPERATION.profile, [id], "profile", value => projectPublicProfile(value, id).failure ?? null);
+}
+
+async function personalSummary(runtime, id, matchId) {
+  await publicIdentity(runtime, id);
+  await historyAnswer(runtime, id, new URLSearchParams());
+  const current = runtime.window(OPERATION.matches, [id]);
+  const row = current.find(r => Number(r.match_id) === matchId)
+    ?? runtime.history.older(id, current).find(r => Number(r.match_id) === matchId);
+  return row ? projectHistoryRow(row, id).row : null;
 }
 
 const invokedDirectly = process.argv[1] != null && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
@@ -1062,7 +1326,11 @@ if (invokedDirectly) {
     console.error(`mcts relay lane: PORT is not a valid port: ${JSON.stringify(process.env.PORT)}`);
     process.exit(1);
   }
-  const server = createMctsRelayLaneServer({ relayUrl, previewApiUrl: process.env.MCTS_PREVIEW_API_URL });
+  const server = createMctsRelayLaneServer({
+    relayUrl, previewApiUrl: process.env.MCTS_PREVIEW_API_URL,
+    historyFile: process.env.MCTS_HISTORY_FILE || ".next-mcts-live/mcts-history.sqlite",
+    matchFile: process.env.MCTS_REFERENCE_MATCH_FILE, careerFile: process.env.MCTS_REFERENCE_CAREER_FILE,
+  });
   server.listen(port, LOOPBACK, () => {
     console.log(`MCTS relay lane (relay ${relayUrl}) listening on http://${LOOPBACK}:${port}`);
   });
