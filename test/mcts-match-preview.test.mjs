@@ -1,0 +1,292 @@
+// rust-exception: rung 4. These tests exercise the shipped JavaScript dashboard and React renderer using Node's VM.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import { runInNewContext } from 'node:vm';
+import * as React from 'react';
+import * as jsx from 'react/jsx-runtime';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { normalizeDetail } from '../scripts/mcts-live-data.mjs';
+
+const read = name => readFileSync(new URL('../public/app/discovery-' + name + '.js', import.meta.url), 'utf8');
+const marks = { source: 'mcts', authoritative: false, stats_eligible: false };
+const id = '1283468576';
+const url = '/matches/' + id;
+const entry_datetime = '2026-12-10T11:22:00Z';
+const summary = { ...marks, match_id: id, player_id: 42, queue_id: 486, entry_datetime,
+  champion_name: 'Cassie', dodged: false, win_status: null, kills: 1, deaths: 0, assists: null };
+
+function matchData() {
+  const match = { ...marks, match_id: id, map: 'Frog Isle', queue_id: 486, is_ranked: true, entry_datetime,
+    winning_task_force: null, team1_score: null, team2_score: null, duration_seconds: null };
+  const players = Array.from({ length: 10 }, (_, i) => {
+    const slot = i + 1, masked = [1, 6].includes(slot);
+    return { ...marks, match_id: id, roster_slot: slot, task_force: slot <= 5 ? 1 : 2,
+      player_id: masked ? 0 : 40 + slot, player_name: masked ? 'Private' : 'Player ' + slot,
+      private_slot: masked ? slot : null, champion_id: 2092, champion_name: 'Cassie',
+      kills: slot === 1 ? null : 2, deaths: 0, assists: 5, damage_done_physical: 100,
+      damage_mitigated: 0, damage_taken: 400, healing: slot === 1 ? null : 0, gold_earned: 2300,
+      objective_assists: 2, talents: [{ talent_id: slot, talent_name: 'Talent ' + slot }],
+      cards: [{ card_id: slot, card_name: 'Card ' + slot, card_level: 2 }],
+      items: [{ item_id: slot, item_name: 'Item ' + slot, item_level: 0, slot: 1 }] };
+  });
+  const fact = { ...marks, match, players, bans: [] };
+  return { ...marks, count: 1, matches: [{ ...fact, fact: structuredClone(fact) }] };
+}
+
+class Element {
+  constructor(tag) { this.tag = tag; }
+  className = '';
+  classList = {
+    add: (...names) => { this.className += ' ' + names.join(' '); },
+    remove: name => { this.className = this.className.replace(name, ''); },
+  };
+  children = [];
+  dataset = {};
+  events = {};
+  attributes = {};
+  isConnected = true;
+  setAttribute(key, value) { this.attributes[key] = value; }
+  getAttribute(key) { return this.attributes[key] ?? null; }
+  addEventListener(type, action) { this.events[type] = action; }
+  insertAdjacentHTML() {}
+  append(...nodes) { this.children.push(...nodes); for (const node of nodes) node.parent = this; }
+  replaceWith(node) { node.parent = this.parent; this.parent.children[this.parent.children.indexOf(this)] = node; }
+  set src(value) { this.setAttribute('src', value); }
+  replaceChildren(...nodes) { this.children = nodes; }
+  get firstElementChild() { return this.children[0]; }
+  all() { return [this, ...this.children.flatMap(child => child.all?.() ?? [])]; }
+  querySelectorAll(selector) {
+    return this.all().filter(n => n.tag === selector || (selector.startsWith('.') && n.className.split(' ').includes(selector.slice(1))));
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0]; }
+  byText(text) { return this.all().find(n => n.textContent === text); }
+}
+
+// Use the dashboard's actual mount, team rows and totals. Replace the browser
+// root with React static rendering and keep image fetching outside this VM.
+function installScoreboard(context, rendered) {
+  const source = read('scoreboard');
+  const start = source.indexOf('function Bn(e){const t=Number(e.private_player_id');
+  assert.ok(start > 0);
+  Object.assign(context, {
+    a: React, r: jsx, l: { createRoot: () => ({ render: tree => rendered.push(renderToStaticMarkup(tree)), unmount() {} }) },
+    Xe: () => context.window.DiscoveryApp, En: () => ({ user: null, isLoading: false }),
+    Nn: ({ children }) => children, o: 'a', We: raw => new Date(raw), Re: () => ({ avif: '/map', png: '/map.png' }),
+    ln: () => null, an: context.matchFormat.computeDamageStats, $e: displayTier => ({ displayTier }),
+    Me: name => name.toLowerCase(), Ve: () => '/rank', u: () => '/champion', rn: () => null,
+    Je: ({ talentName }) => talentName, On: ({ children }) => children,
+  });
+  runInNewContext(source.slice(start, source.lastIndexOf('})();')), context);
+}
+
+async function visit({ response = matchData(), query = '?player=42', identity = null, preview = true } = {}) {
+  const host = new Element('main'), requests = [], rendered = [], clipboard = [], routes = [];
+  const path = url + query;
+  const document = Object.assign(new EventTarget(), {
+    createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag), querySelector: () => null,
+  });
+  const message = (key, values, fallback) => (fallback || key).replace(/\{(\w+)\}/g, (_, key) => String(values?.[key]));
+  const app = {
+    registerRoute: (pattern, fn) => routes.push([pattern, fn]), createPage: () => host, open() {},
+    currentPath: () => path, getUser: async () => identity, t: message, message, locale: 'en-US',
+    setText: (element, text) => { element.textContent = text; }, formatDate: d => d.toISOString(),
+    formatNumber: n => n == null ? '—' : String(n),
+    async request(endpoint, options) {
+      requests.push({ endpoint, options });
+      const result = typeof response === 'function' ? response() : response;
+      if (result instanceof Error) throw result;
+      return result;
+    },
+  };
+  const window = { DiscoveryApp: app, DiscoveryApi: { mctsPreview: preview } };
+  const context = { window, document, Node: Element, navigator: { clipboard: { writeText: text => clipboard.push(text) } },
+    location: { origin: 'http://localhost' }, URL, URLSearchParams, AbortController, AbortSignal,
+    setTimeout: () => 0, clearTimeout, fetch: async () => ({ ok: true, json: async () => ({}) }) };
+  runInNewContext(read('archive'), context);
+  context.matchFormat = runInNewContext(read('match-format').replace(/^export /gm, '') +
+    '\n({deriveMissingMatchCreditRates,computeDamageStats,computeTeamAverages,storedProfileForMatch})', context);
+  runInNewContext(read('match-features').replace("import('./discovery-match-format.js')", 'Promise.resolve(matchFormat)'), context);
+  installScoreboard(context, rendered);
+  let moderation = 0;
+  window.DiscoveryScoreboard.withCurrentStoredModeration = async detail => { moderation++; return detail; };
+  runInNewContext(read('browse').replace(/import\('\.\/discovery-scoreboard\.js\?v=\d+'\)/g, 'Promise.resolve()'), context);
+  const [, show] = routes.find(([pattern]) => pattern.test?.(url));
+  await show(path, [url, id]);
+  await setImmediate();
+  return { host, requests, rendered, clipboard, moderation, app, document };
+}
+
+test('MCTS full detail keeps both private slots, unknown metrics, zero and team totals distinct', async () => {
+  const { host, requests, rendered, moderation, clipboard } = await visit();
+  assert.deepEqual(requests.map(r => r.endpoint), [url + '?source=mcts&player=42']);
+  assert.equal(moderation, 0);
+  assert.equal(rendered.length, 1, host.all().map(n => n.textContent).join(' '));
+  const [left, right] = rendered[0].split('id="team-two"');
+  assert.match(left, /Talent 1<\/a>/); assert.doesNotMatch(left, /Talent 6<\/a>/);
+  assert.match(right, /Talent 6<\/a>/);
+  assert.doesNotMatch(rendered[0], /private-accounts|generated\.matches\.(win|defeat)|\/rank/);
+  assert.match(left, /— \/ 0 \/ 5/); assert.match(left, /— \/ 0 \/ 25/);
+  assert.match(left, /totalHealing">—/); assert.match(right, /totalHealing">0/);
+  assert.equal(host.querySelector('.match-builds'), undefined);
+  assert.equal(host.querySelector('.match-statistics'), undefined);
+  assert.equal(host.byText('Tempest Stats'), undefined);
+  assert.equal(host.byText('Load older match'), undefined);
+  await host.byText('Copy link').events.click();
+  assert.equal(clipboard[0], 'http://localhost' + url + '?player=42');
+});
+
+test('detail uses verified access tiers, static descriptions, and no secondary ranked API reads', async () => {
+  for (const [identity, verified] of [[{ id: 3 }, false], [{ user: { id: 3, linked_player_id: 42 } }, true]]) {
+    const { host, requests, rendered } = await visit({ identity });
+    assert.equal(rendered.length, 1);
+    const rows = host.querySelectorAll('.match-build-row');
+    assert.equal(rows.length, 10);
+    assert.ok(rows[0].byText('Card 1')); assert.ok(rows[5].byText('Card 6'));
+    assert.equal(rows[0].querySelectorAll('.match-asset-level').map(n => n.textContent).join(), '2,1');
+    assert.equal(Boolean(host.querySelector('.match-statistics')), verified);
+    const disclosure = rows[5].querySelector('details');
+    disclosure.open = true;
+    await disclosure.discoveryRefresh();
+    assert.ok(disclosure.querySelector('.match-build-details').byText('Item 6'));
+    assert.equal(disclosure.querySelector('.match-entry-metrics'), undefined);
+    assert.equal(requests.length, 1);
+  }
+  const response = matchData();
+  response.access = { tier: 'guest' };
+  const { host } = await visit({ response, identity: { id: 3, linked_player_id: 42 } });
+  assert.equal(host.querySelector('.match-builds'), undefined);
+});
+
+test('local adapter resolves catalog IDs, normalizes fact slots, and renders winners and loadouts', async () => {
+  const source = matchData().matches[0];
+  source.match.match_id = Number(id);
+  source.match.winning_task_force = 1;
+  for (const row of source.players) {
+    row.match_id = Number(id);
+    delete row.talents; delete row.cards; delete row.items;
+  }
+  Object.assign(source.players[0], { champion_id: 2205, champion_name: null, talents: [{ talent_id: 19292 }],
+    cards: [[13316, 5]], items: [[13229, 0]] });
+  const response = JSON.parse(JSON.stringify(normalizeDetail(source, Number(id))));
+  const { host, rendered } = await visit({ response, identity: { id: 3 } });
+  assert.equal(rendered.length, 1);
+  assert.match(rendered[0], /generated\.matches\.win/);
+  assert.match(rendered[0], /generated\.matches\.defeat/);
+  const row = host.querySelector('.match-build-row');
+  assert.ok(row.byText('Androxus'));
+  assert.ok(row.byText('Featherweight'));
+  assert.ok(row.byText('Haven'));
+  assert.ok(row.all().some(node => node.alt === 'Dark Stalker'));
+  assert.equal(row.querySelectorAll('.match-asset-level').map(n => n.textContent).join(), '5,1');
+});
+
+test('verified metrics distinguish observed time, missing time, zero time and absent counters', async () => {
+  const response = matchData(), item = response.matches[0];
+  item.match.duration_seconds = 120;
+  item.fact.match = structuredClone(item.match);
+  Object.assign(item.players[0], { time_in_match: 60, kills_bot: 2, killing_spree_max: 7, multi_kill_max: 3 });
+  item.players[1].time_in_match = 0;
+  item.fact.players = structuredClone(item.players);
+  const { host } = await visit({ response, identity: { id: 3, linked_player_id: 42 } });
+  assert.ok(host.byText('Bot kills'));
+  assert.ok(host.byText('Longest killing spree'));
+  assert.ok(host.byText('Highest multikill'));
+  assert.equal(host.byText('Structure damage'), undefined);
+  assert.equal(host.byText('WPM'), undefined);
+  const cards = host.querySelectorAll('.match-stat-card');
+  const stat = (idx, name) => cards[idx].all().find(n => n.children[0]?.textContent === name)?.children[1].textContent;
+  assert.equal(stat(0, 'DPM'), '100');
+  assert.equal(stat(1, 'DPM'), '—');
+  assert.equal(stat(2, 'DPM'), '50');
+  assert.equal(stat(0, 'HPM'), '—');
+  assert.equal(stat(2, 'HPM'), '0');
+  assert.equal(stat(0, 'Longest killing spree'), '7');
+  assert.equal(stat(2, 'Longest killing spree'), '—');
+  assert.equal(item.fact.players[0].damage_per_minute, undefined);
+});
+
+test('mismatched facts, unsafe masks, provider grants or malformed statistics cannot mount', async () => {
+  for (const mutate of [
+    item => { item.fact.match.queue_id = 424; },
+    item => { item.players[0].private_player_id = 10; },
+    item => { item.players[0].private_account_display_name = 'leak'; },
+    item => { item.players[1].access = { tier: 'verified' }; },
+    item => { item.players[3].healing = -2; },
+    item => { item.players[0].kills_bot = '3'; },
+    item => { delete item.players[4].assists; },
+    item => { item.players[5].items = {}; },
+    item => { item.players[1].damage_breakdown_available = true; },
+  ]) {
+    const response = matchData(), item = response.matches[0];
+    mutate(item);
+    item.fact.players = structuredClone(item.players);
+    const { rendered, host } = await visit({ response });
+    assert.equal(rendered.length, 0);
+    assert.ok(host.byText('Match details unavailable'));
+  }
+});
+
+test('502 summary requires marked history matching both requested IDs and can retry the same full endpoint', async () => {
+  const unavailable = row => Object.assign(new Error('Unavailable'), { status: 502, data: { summary: row } });
+  let count = 0;
+  const { host, requests, rendered } = await visit({ response: () => count++ ? matchData() : unavailable(summary) });
+  assert.equal(rendered.length, 0);
+  assert.equal(host.byText('Player #42').href, '/players/42/matches');
+  assert.ok(host.byText('1 / 0 / —'));
+  assert.ok(host.byText('Ranked'));
+  host.byText('Try again').events.click();
+  await setImmediate();
+  assert.equal(rendered.length, 1);
+  assert.equal(requests[1].endpoint, requests[0].endpoint);
+  for (const row of [{ ...summary, player_id: 8 }, { ...summary, match_id: '123' }, { ...summary, source: 'other' }]) {
+    const { host } = await visit({ response: unavailable(row) });
+    assert.equal(host.byText('1 / 0 / —'), undefined);
+  }
+  for (const query of ['', '?player=0', '?player=9007199254740992', '?player=42x']) {
+    const { host, requests } = await visit({ response: unavailable(summary), query });
+    assert.equal(requests[0].endpoint, url + '?source=mcts');
+    assert.equal(host.byText('1 / 0 / —'), undefined);
+  }
+});
+
+test('only the explicit Tempest control displays reference data and preserves its shared link', async () => {
+  const response = { ...matchData(), previewReference: 'Tempest Stats' };
+  const query = '?reference=tempest';
+  const { host, requests, rendered, clipboard } = await visit({ response, query });
+  assert.equal(requests[0].endpoint, url + '?source=mcts&reference=tempest');
+  assert.ok(host.byText('Tempest Stats'));
+  assert.equal(rendered.length, 1);
+  await host.byText('Copy link').events.click();
+  assert.equal(clipboard[0], 'http://localhost' + url + query);
+  assert.equal((await visit({ response })).rendered.length, 0);
+  assert.equal((await visit({ query })).rendered.length, 0);
+  response.dataStatus = { reference: 'Unexpected' };
+  assert.equal((await visit({ response, query })).rendered.length, 0);
+});
+
+test('archive precedence and ordinary mode retain the original read and moderation path', async () => {
+  const response = matchData();
+  response.source = response.matches[0].source = 'normal';
+  for (const [preview, query, endpoint] of [
+    [true, '?source=archive&player=42&reference=tempest', '/archive' + url],
+    [false, '?player=42&reference=tempest', url],
+  ]) {
+    const { requests, moderation, host } = await visit({ preview, query, response });
+    assert.equal(requests[0].endpoint, endpoint);
+    assert.equal(moderation, 1);
+    assert.equal(host.byText('Tempest Stats'), undefined);
+  }
+});
+
+test('navigation aborts pending match reads and suppresses late full data', async () => {
+  const pending = Promise.withResolvers();
+  const { app, document, requests, rendered } = await visit({ response: () => pending.promise });
+  app.currentPath = () => '/players/42';
+  document.dispatchEvent(new Event('discovery:view-changed'));
+  assert.equal(requests[0].options.signal.aborted, true);
+  pending.resolve(matchData());
+  await setImmediate();
+  assert.equal(rendered.length, 0);
+});

@@ -1,3 +1,4 @@
+// rust-exception: rung 4 browser script runs only in existing JavaScript host, Rust cannot execute the product DOM module natively per viking://resources/sop/sub/language.md
 /* In-page profile and Evidence journeys reuse lib/api-client.ts and the owning player pages. */
 (() => {
   'use strict';
@@ -196,8 +197,8 @@
   }
   window.DiscoveryPlayerAvatarPath = avatarPath;
   function frameKey(value){return String(value||'').replace(/<[^>]*>/g,' ').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase('en-US').replace(/&/g,' and ').replace(/\bloading\s+frame\b/g,' ').replace(/\bframe\b/g,' ').replace(/[^a-z0-9]+/g,'');}
-  async function identityArt(ctx,host,player) {
-    const defaultAvatar='/images/icons/Avatar_Default_Icon.avif',avatar=avatarPath(player)||defaultAvatar;
+  async function identityArt(ctx,host,player,verifiedAvatarId=null) {
+    const defaultAvatar='/images/icons/Avatar_Default_Icon.avif',avatar=/^[1-9]\d{0,9}$/.test(String(verifiedAvatarId))?'/player-avatars/'+verifiedAvatarId+'.png':avatarPath(player)||defaultAvatar;
     if(!loadingFrameManifest)loadingFrameManifest=fetch('/images/loading-frames/manifest.json',{signal:AbortSignal.timeout(10000)}).then(response=>{if(!response.ok)throw Error('Frame manifest unavailable');return response.json();}).catch(error=>{loadingFrameManifest=null;throw error;});
     let frame;try{const manifest=await loadingFrameManifest,key=frameKey(player.loading_frame||'Default Ally Team');frame=manifest.frames.find(row=>[row.name,...row.aliases].some(alias=>frameKey(alias)===key))||manifest.frames.find(row=>row.name==='Default Ally Team');}catch{}
     if(!active(ctx))return;
@@ -255,8 +256,15 @@
     const values=series.flatMap(point=>ids.map(id=>point[id])).filter(value=>num(value)!=null);if(!values.length)return;
     const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 720 240');svg.setAttribute('width','100%');svg.setAttribute('role','img');svg.setAttribute('aria-label',tr('playerTrends.title','Player trends'));
     const low=Math.min(...values),high=Math.max(...values),span=high-low||1;const y=value=>205-(value-low)/span*180;const x=index=>50+index*650/Math.max(1,series.length-1);const colors=['var(--accent)','var(--gold)','var(--lavender)','var(--blue)','var(--text)'];
-    ids.forEach((id,index)=>{let segment=[];const flush=()=>{if(!segment.length)return;const line=document.createElementNS(svg.namespaceURI,'polyline');line.setAttribute('points',segment.join(' '));line.setAttribute('fill','none');line.setAttribute('stroke',colors[index%colors.length]);line.setAttribute('stroke-width','2');svg.append(line);segment=[];};series.forEach((point,i)=>{if(num(point[id])==null){flush();return;}segment.push(x(i)+','+y(point[id]));const dot=document.createElementNS(svg.namespaceURI,'circle');dot.setAttribute('cx',x(i));dot.setAttribute('cy',y(point[id]));dot.setAttribute('r','3');dot.setAttribute('fill',colors[index%colors.length]);const title=document.createElementNS(svg.namespaceURI,'title');title.textContent=name(id)+' · '+point.date+' · '+(metric==='winRate'?rate(point[id]):fmt(point[id]));dot.append(title);svg.append(dot);});flush();});
-    for(const[value,label]of [[low,fmt(low)],[high,fmt(high)]]){const text=document.createElementNS(svg.namespaceURI,'text');text.setAttribute('x','2');text.setAttribute('y',y(value));text.setAttribute('fill','var(--secondary)');text.setAttribute('font-size','12');text.textContent=label;svg.append(text);}host.append(svg);
+    ids.forEach((id,index)=>{let segment=[];const flush=()=>{if(!segment.length)return;const line=document.createElementNS(svg.namespaceURI,'polyline');line.setAttribute('points',segment.join(' '));line.setAttribute('fill','none');line.setAttribute('stroke',colors[index%colors.length]);line.setAttribute('stroke-width','2');line.setAttribute('pointer-events','none');svg.append(line);segment=[];};series.forEach((point,i)=>{if(num(point[id])==null){flush();return;}segment.push(x(i)+','+y(point[id]));const dot=document.createElementNS(svg.namespaceURI,'circle');dot.setAttribute('cx',x(i));dot.setAttribute('cy',y(point[id]));dot.setAttribute('r','3');dot.setAttribute('fill',colors[index%colors.length]);const title=document.createElementNS(svg.namespaceURI,'title');title.textContent=name(id)+' · '+point.date+' · '+(metric==='winRate'?rate(point[id]):fmt(point[id]));dot.append(title);
+      if(!point.href){svg.append(dot);return;}
+      svg.setAttribute('role','group');
+      const anchor=document.createElementNS(svg.namespaceURI,'a');
+      anchor.setAttribute('href',point.href);anchor.setAttribute('aria-label',title.textContent);
+      anchor.addEventListener('click',event=>{if(!event.ctrlKey&&!event.metaKey&&!event.shiftKey){event.preventDefault();App.navigate(point.href);}});
+      dot.setAttribute('r','5');anchor.append(dot);svg.append(anchor);
+    });flush();});
+    for(const value of new Set([low,high])){const text=document.createElementNS(svg.namespaceURI,'text');text.setAttribute('x','2');text.setAttribute('y',y(value));text.setAttribute('fill','var(--secondary)');text.setAttribute('font-size','12');text.textContent=fmt(value);svg.append(text);}host.append(svg);
   }
   function trendsControl(ctx,id,isChampions=false) {
     const details=n('details','players-section');details.append(n('summary','players-inline-link',tr(isChampions?'playerTrends.championTitle':'playerTrends.title',isChampions?'Champion trends':'Player trends')));const controls=n('div','players-controls'),output=n('div'),selection=n('div','players-inline-list');details.append(controls,selection,output);ctx.body.append(details);let ready=false,days=30,queue=486,metric='elo',mode='daily',selected=[],sequence=0,controller;
@@ -443,6 +451,7 @@
   }
 
   function playerCharts(path,match) {
+    if(window.DiscoveryApi?.mctsPreview===true)return showProfile(path,[match[0],match[1],'charts']);
     const id=match[1],ctx=begin('player-'+id+'-charts',tr('generated.stats.playerCharts','Player charts'),'/players/'+id),sources=n('div','players-controls'),output=n('div'),controls=n('div','players-profile-match-controls');ctx.body.replaceChildren(sources,output,controls);let older=false,pageNumber=1;const limit=50;
     const recent=button(tr('history.recent','Past 30 days'),()=>{older=false;pageNumber=1;void load();}),past=button(tr('history.loadOlderData','Load older data'),()=>{older=true;pageNumber=1;void load();});sources.append(recent,past);
     const loader=window.DiscoveryArchive.createLoader({request:App.request,current:()=>active(ctx),changed:result=>{
@@ -499,7 +508,7 @@
   function privatePlaytime(seconds){return seconds==null?'—':Math.floor(seconds/3600)+'h '+Math.floor(seconds%3600/60)+'m';}
   function privateKda(kills,deaths,assists){return [kills,deaths,assists].every(value=>num(value)!=null)?((num(kills)+num(assists)/2)/Math.max(num(deaths),1)).toFixed(2):'—';}
   function privateKdaText(row){const value=num(row.kda);return value!=null?fmt(value):privateKda(row.kills,row.deaths,row.assists);}
-  function privateResult(row){return profileMatchResult({win_status:row.win===true?'winner':row.win===false?'loser':''});}
+  function privateResult(row){return profileMatchResult({win_status:row.dodged===true?tr('generated.players.dodged','Dodged'):row.win===true?'winner':row.win===false?'loser':''});}
   // Queue registry mirrors paladinscat-wiki/documents/04-game-data/queue-ids.md: id -> [resolved name, scope].
   const PRIVATE_QUEUES={423:['Custom Siege — Stone Keep','special'],424:['Casual Siege','casual'],425:['Siege Training','special'],426:['Custom Siege — Bazaar','special'],427:['Practice','special'],428:['Competitive GamePad','ranked'],429:['Retired queue','special'],430:['Custom Siege — Timber Mill','special'],431:['Custom Siege — Fish Market','special'],432:['Custom Siege — Frozen Guard','special'],433:['Custom Siege — Frog Isle','special'],434:['Shooting Range','special'],437:['Payload','special'],438:['Custom Siege — Jaguar Falls','special'],439:['Custom Siege — Ice Mines','special'],440:['Custom Siege — Serpent Beach','special'],441:['Challenge TP','special'],442:['Challenge FP','special'],443:['Challenge IP','special'],444:['Tutorial','special'],446:['PvE — Hands That Bind','special'],447:['PvE — Los Pollos Fernandos','special'],448:['PvE — High Rollers','special'],449:['PvE — HnS','special'],450:['PvE — Leap Frogs','special'],451:['PvE — Survival','special'],452:['Casual Onslaught','onslaught'],453:['Onslaught Training','special'],454:['Custom Onslaught — Snowfall Junction','special'],455:['Custom Onslaught — Primal Court','special'],458:['Custom Siege — Brightmarsh','special'],459:['Custom Siege — Splitstone Quarry','special'],462:['Custom Onslaught — Foreman Rise','special'],464:['Custom Onslaught — Magistrate Archives','special'],465:['Classic Siege','special'],468:['Custom TDM — Trade District','special'],469:['Team Deathmatch','tdm'],470:['TDM Training','special'],471:['Custom TDM — Foreman Rise','special'],472:['Custom TDM — Magistrate Archives','special'],473:['Custom Siege — Ascension Peak','special'],474:['Battlegrounds Solo','special'],475:['Battlegrounds Duo','special'],476:['Battlegrounds Quad','special'],477:['Event — Ascension Peak','special'],478:['Event — Rise of Furia','special'],479:['Custom TDM — Abyss','special'],480:['Custom TDM — Throne','special'],483:['Custom Onslaught — Marauder Port','special'],484:['Custom TDM — Dragon Arena','special'],485:['Custom Siege — Warder Gate','special'],486:['Ranked Siege','ranked'],487:['Custom Siege — Shattered Desert','special'],488:['Event — End Times','special'],489:['Custom Event — End Times','special'],999:['Multi Queue','special'],10210:['Custom Siege — Stone Keep (Night)','special'],10219:['Custom Siege — WIP East Watch','special'],10220:['Custom Siege — WIP Moss Garden','special'],10221:['Custom Siege — WIP Salt','special'],10222:['Custom Siege — WIP Sand Bridge','special'],10223:['Custom Siege — WIP Sierra','special'],10224:['Custom Siege — WIP Undercity','special'],10225:['Custom Siege — WIP Waterway','special'],10256:['Custom Siege — LIVE Dawnforge','special'],10297:['TDM Training','special'],10332:['Arcade','special'],10348:['Wave Defense Party Beta','special'],10362:['Wave Defense Public Beta','special'],10367:['Newcomer','special'],10369:['Experiment — Subclasses','special']};
   function privateQueueInfo(row) {
@@ -513,7 +522,7 @@
   function privateQueueName(row){return privateQueueInfo(row).name;}
   function privateQueue(row) {
     const info=privateQueueInfo(row),box=n('div','players-match-queue');
-    box.append(n('span','',info.name),n('span','players-meta',privateScopeName(info.scope)));
+    box.append(n('span','',info.name),n('span','players-meta',privateScopeName(row.scope??info.scope)));
     return box;
   }
   function privateMatches(data) {
@@ -567,12 +576,14 @@
     table(card,[tr('generated.players.queue','Queue'),tr('generated.players.matches','Matches'),tr('common.playerChampions.winsShort','Wins'),tr('common.playerChampions.lossesShort','Losses'),tr('common.metrics.winRate','Win rate'),tr('common.metrics.kda','KDA')],rows.map(row=>[n('span','',row.name),fmt(row.games),fmt(row.wins),fmt(row.losses),rate(row.winRate),row.kda]),tr('generated.players.queues','Queues'));
     return card;
   }
-  function privateMatchSection(matches,title) {
+  function privateMatchSection(matches,title,publicId=null) {
+    const path=row=>'/matches/'+row.match_id+(publicId?'?player='+publicId:'');
+    const linked=row=>positive(row.match_id)&&(publicId||row.paladinscat_match===true);
     const section=n('section','players-profile-recent'),heading=n('h2','players-section-title',title),output=n('div');section.append(heading,output);
     if(!matches.length){output.append(paragraph(tr('generated.players.noMatchesRecordedYet','No matches recorded yet.')));return section;}
-    table(output,[tr('generated.players.match.0335207','Match'),tr('generated.players.champion','Champion'),tr('generated.players.queue','Queue'),tr('common.playerChampions.killsShort','K'),tr('common.playerChampions.deathsShort','D'),tr('common.playerChampions.assistsShort','A'),tr('common.metrics.kda','KDA'),tr('generated.players.result','Result'),tr('generated.players.time','Time'),tr('generated.players.played','Played')],matches.map(row=>[row.paladinscat_match===true&&positive(row.match_id)?link('#'+String(row.match_id),'/matches/'+row.match_id):n('span','','#'+String(row.match_id??'—')),profileChampionCell(row),privateQueue(row),fmt(row.kills),fmt(row.deaths),fmt(row.assists),profileMatchKda(row),privateResult(row),profileMatchClock(row.duration_seconds),date(row.entry_datetime)]),title);
+    table(output,[tr('generated.players.match.0335207','Match'),tr('generated.players.champion','Champion'),tr('generated.players.queue','Queue'),tr('common.playerChampions.killsShort','K'),tr('common.playerChampions.deathsShort','D'),tr('common.playerChampions.assistsShort','A'),tr('common.metrics.kda','KDA'),tr('generated.players.result','Result'),tr('generated.players.time','Time'),tr('generated.players.played','Played')],matches.map(row=>[linked(row)?link('#'+String(row.match_id),path(row)):n('span','','#'+String(row.match_id??'—')),profileChampionCell(row),privateQueue(row),fmt(row.kills),fmt(row.deaths),fmt(row.assists),profileMatchKda(row),privateResult(row),profileMatchClock(row.duration_seconds),date(row.entry_datetime)]),title);
     const list=n('div','players-profile-mobile-matches');
-    for(const row of matches){const card=row.paladinscat_match===true&&positive(row.match_id)?link('','/matches/'+row.match_id,'players-profile-mobile-match'):n('div','players-profile-mobile-match'),copy=n('span','players-profile-mobile-copy'),headingRow=n('span','players-match-mobile-heading'),scores=n('span','players-profile-mobile-scores');headingRow.append(n('strong','',row.champion_name||'—'),privateResult(row));copy.append(n('span','players-profile-mobile-id','#'+String(row.match_id??'—')),headingRow,n('span','players-meta',privateQueueName(row)+' · '+date(row.entry_datetime)));scores.append(n('strong','',[row.kills,row.deaths,row.assists].map(fmt).join(' / ')),n('span','players-meta',profileMatchKda(row)+' '+tr('generated.players.kda','KDA')),n('span','players-meta',profileMatchClock(row.duration_seconds)));card.append(profileMatchIcon(row.champion_name),copy,scores);list.append(card);}
+    for(const row of matches){const card=linked(row)?link('',path(row),'players-profile-mobile-match'):n('div','players-profile-mobile-match'),copy=n('span','players-profile-mobile-copy'),headingRow=n('span','players-match-mobile-heading'),scores=n('span','players-profile-mobile-scores');headingRow.append(n('strong','',row.champion_name||'—'),privateResult(row));copy.append(n('span','players-profile-mobile-id','#'+String(row.match_id??'—')),headingRow,n('span','players-meta',privateQueueName(row)+' · '+date(row.entry_datetime)));scores.append(n('strong','',[row.kills,row.deaths,row.assists].map(fmt).join(' / ')),n('span','players-meta',profileMatchKda(row)+' '+tr('generated.players.kda','KDA')),n('span','players-meta',profileMatchClock(row.duration_seconds)));card.append(profileMatchIcon(row.champion_name),copy,scores);list.append(card);}
     output.append(list);return section;
   }
   function privateOverview(host,data,id,matches,champions) {
@@ -632,10 +643,434 @@
     }}toolbar.append(actions);ctx.main.querySelector('.players-hub-header')?.remove();
     ctx.body.replaceChildren(hero,notice);const nav=tabs(ctx.body,id,selected),content=n('div','players-profile-tab-content');ctx.body.append(content);if(!outage)void profileEvidenceTab(ctx,id,nav,selected);ctx.body=content;return content;
   }
+  // The local relay serves normal public URLs. Recheck the identity on each visit and
+  // coalesce in-flight reads only. Filters operate on this view's validated snapshot.
+  const previewRequests=new Map();
+  async function previewRead(path) {
+    if(previewRequests.has(path))return previewRequests.get(path);
+    const request=App.request(path,{timeoutMs:30000,retries:0});
+    previewRequests.set(path,request);
+    try{return await request;}finally{previewRequests.delete(path);}
+  }
+  function publicRead(raw,id) {
+    for(const item of [raw,raw?.player]){
+      if(!item)continue;
+      if([item.is_private,item.private,item.private_profile,item.privacy_flag].some(value=>value!=null&&![false,0,'0'].includes(value))||String(item.status).toLowerCase()==='private'
+        ||(item.stats_eligible!=null&&item.stats_eligible!==false)||(item.authoritative!=null&&item.authoritative!==false)
+        ||(item.player_id!=null&&String(item.player_id)!==id)||(item.source!=null&&item.source!=='mcts')){
+        throw Object.assign(new Error('Unavailable public player'),{status:403});
+      }
+    }
+    if(raw?.player&&String(raw.player.id)!==id)throw Object.assign(new Error('Player mismatch'),{status:403});
+    return raw;
+  }
+  function previewHero(ctx,id,child,raw,player) {
+    const hero=n('section','players-panel players-profile-hero'),person=n('div','players-profile-person');
+    const art=n('div','players-profile-art'),copy=n('div','players-profile-copy'),line=n('div','players-profile-name-line');
+    const heading=ctx.main.querySelector('h1');
+    heading.textContent=player.name;
+    line.append(heading);
+    const details=['MCTS',tr('mctsProfile.playerId','Player #{value1}',{value1:id})];
+    if(player.level!=null)details.push(tr('common.playerChampions.level','Lv. {level}',{level:fmt(player.level)}));
+    copy.append(line,n('span','players-meta',details.join(' · ')));
+    person.append(art,copy);
+    hero.append(person);
+    if(Number.isFinite(Date.parse(raw.observed_at)))hero.append(n('span','players-meta',tr('common.playerChampions.updated','Updated')+' '+date(raw.observed_at)));
+    ctx.main.querySelector('.players-hub-header')?.remove();
+    ctx.body.replaceChildren(hero);
+    const avatar=raw.player.avatar_id??player.avatar?.match(/^https:\/\/hirez-api\.onrender\.com\/paladins\/avatar\/([1-9]\d{0,9})$/)?.[1]??player.avatar;
+    void identityArt(ctx,art,player,avatar);
+    const nav=tabs(ctx.body,id,child,['','matches','champions','loadouts']);
+    const charts=link(tr('generated.stats.playerCharts','Player charts'),'/stats/player/'+id+'/charts','reference-filter');
+    if(child==='charts'){charts.setAttribute('aria-current','page');charts.classList.add('is-active');}
+    nav.append(charts);
+  }
+  function previewRow(row,references) {
+    const champion=references?.ids.get(Number(row.champion_resolved_id||row.champion_id));
+    const fallback=positive(row.champion_id)?tr('mctsProfile.championFallback','Champion #{value1}',{value1:row.champion_id}):'—';
+    const role=champion?.role?.toLowerCase();
+    return {...row,champion_name:champion?.name||row.champion_name||fallback,roleKey:role||'unknown',role:role?tr('common.roles.'+role,champion.role):'—',
+      scope:({486:'ranked',424:'casual',469:'tdm',452:'onslaught'})[row.queue_id]||'special'};
+  }
+  function previewUnavailable(child) {
+    const label=child==='champions'?tr('common.playerChampions.title','Champion stats'):tr('generated.players.loadouts','Loadouts');
+    return 'MCTS · '+label+' · '+tr('discovery.players.operationUnavailable','Unavailable on this relay');
+  }
+  // Career is a separate aggregate, independent of the recent-window filters.
+  // Fetch it on expansion so even an unsupported operation leaves the card usable.
+  function previewCareerSummary(ctx,id) {
+    const section=n('details','players-panel'),body=n('div','players-profile-tab-content');
+    section.append(n('summary','players-inline-link','MCTS · '+tr('discovery.players.career','Career')),body);
+    let pending=false;
+    section.addEventListener('toggle',async()=>{
+      if(!section.open||pending||!active(ctx))return;
+      pending=true;
+      state(body,tr('generated.players.loading','Loading…'));
+      try{
+        const data=publicRead(await previewRead('/players/'+id+'/mcts-profile'),id);
+        if(!active(ctx))return;
+        if(data.previewReference)throw new Error('Unexpected career reference');
+        const rows=careerRows(data,id,null);
+        body.replaceChildren();
+        if(rows.length)previewMetrics(body,previewTotals(rows));
+        else state(body,tr('common.playerChampions.empty','No champion stats are available yet.'));
+      }catch(error){
+        if(!active(ctx))return;
+        if(previewDenied(error)){clearPreview(ctx,id,error);return;}
+        state(body,previewUnavailable('champions'));
+      }finally{pending=false;}
+    });
+    ctx.body.append(section);
+  }
+  function previewDenied(error) {
+    return [401,403].includes(Number(error?.status??error?.statusCode))||error?.data?.reason==='source_private_profile'||
+      /privacy|private|redacted gamer tag/i.test(String(error?.data?.error??''));
+  }
+  function clearPreview(ctx,id,error) {
+    header(ctx.main,tr('generated.players.player','Player')+' '+id);
+    ctx.main.append(ctx.body);
+    failure(ctx.body,error?.data?.reason==='source_private_profile'?{status:404}:error);
+  }
+  function previewFilters(ctx,host,url,view,entries,render) {
+    const controls=n('div','players-controls'),output=n('div','players-profile-tab-content');
+    host.append(controls,output);
+    const params=url.searchParams;
+    function change(key,value) {
+      if(!active(ctx))return;
+      params.set(key,value);
+      if(key==='scope')params.delete('queue');
+      const path=url.pathname+url.search+url.hash;
+      App.record(view,path);
+      window.history.replaceState(window.history.state,'',path);
+      draw();
+      controls.querySelectorAll('select')[keys.indexOf(key)]?.focus();
+    }
+    const keys=[];
+    function option(key,label,options) {
+      const value=options.some(([keyValue])=>keyValue===params.get(key))?params.get(key):options[0][0];
+      controls.append(select(label,options,value,next=>change(key,next)));
+      keys.push(key);
+      return value;
+    }
+    function draw() {
+      controls.replaceChildren();output.replaceChildren();keys.length=0;
+      const scopes=['all','ranked','casual','tdm','onslaught','special'].filter(scope=>scope==='all'||scope===params.get('scope')||entries.some(row=>row.scope===scope));
+      const scope=option('scope',tr('generated.players.queues','Queues'),scopes.map(key=>[key,privateScopeName(key)]));
+      let filtered=entries.filter(row=>scope==='all'||row.scope===scope);
+      const ids=new Set(filtered.map(row=>row.queue_id));
+      if(/^\d{1,9}$/.test(params.get('queue')))ids.add(Number(params.get('queue')));
+      const queues=[...ids].sort((a,b)=>a-b);
+      const queue=option('queue',tr('generated.players.queue','Queue'),[['all',privateScopeName(scope)],...queues.map(id=>[String(id),privateQueueName({queue_id:id})+(PRIVATE_QUEUES[id]?' #'+id:'')])]);
+      if(queue!=='all')filtered=filtered.filter(row=>String(row.queue_id)===queue);
+      render(output,filtered,option);
+    }
+    draw();
+  }
+  const extraCounters=[
+    ['kills_first_blood','firstBlood','First blood'],['kills_double','doubleKills','Double kills'],
+    ['kills_triple','tripleKills','Triple kills'],['kills_quadra','quadraKill','Quadra kills'],
+    ['kills_penta','pentaKill','Penta kills'],['spree_killing','spree','Killing sprees'],
+    ['spree_shutdown','shutdown','Shutdowns'],['accolade_revenge','revenge','Revenge']
+  ];
+  const counter=value=>Number.isSafeInteger(value)&&value>=0?value:null;
+  function previewTotals(entries) {
+    function total(key) {
+      let sum=0;
+      for(const row of entries){if(counter(row[key])==null)return null;sum+=row[key];}
+      return entries.length?counter(sum):null;
+    }
+    const wins=total('wins'),losses=total('losses'),games=total('games');
+    const kills=total('kills'),deaths=total('deaths'),assists=total('assists');
+    const kda=[kills,deaths,assists].includes(null)?null:(kills+assists/2)/Math.max(1,deaths);
+    const winRate=wins!=null&&losses!=null&&wins+losses>0?100*wins/(wins+losses):null;
+    return {games,wins,losses,winRate,kills,deaths,assists,kda,total};
+  }
+  function previewGroups(entries,key) {
+    const groups=new Map();
+    for(const row of entries){
+      if(!groups.has(row[key]))groups.set(row[key],[]);
+      groups.get(row[key]).push(row);
+    }
+    return [...groups.values()].map(group=>({...group[0],...previewTotals(group)}))
+      .sort((a,b)=>(b.games??-1)-(a.games??-1));
+  }
+  function previewMetrics(host,totals,extra=[]) {
+    metrics(host,[[tr('generated.players.matches','Matches'),fmt(totals.games)],
+      [tr('common.playerChampions.winsLosses','W / L'),fmt(totals.wins)+' / '+fmt(totals.losses)],
+      [tr('common.metrics.winRate','Win rate'),rate(totals.winRate)],
+      [tr('common.playerChampions.kdaShort','K / D / A'),[totals.kills,totals.deaths,totals.assists].map(fmt).join(' / ')],
+      [tr('common.metrics.kda','KDA'),totals.kda?.toFixed(2)??'—'],...extra]);
+  }
+  function previewTable(host,title,entries,columns) {
+    const record=[[tr('generated.players.matches','Matches'),row=>fmt(row.games)],
+      [tr('common.playerChampions.winsLosses','W / L'),row=>fmt(row.wins)+' / '+fmt(row.losses)],
+      [tr('common.metrics.winRate','Win rate'),row=>rate(row.winRate)],
+      [tr('common.playerChampions.kdaShort','K / D / A'),row=>[row.kills,row.deaths,row.assists].map(fmt).join(' / ')],
+      [tr('common.metrics.kda','KDA'),row=>row.kda?.toFixed(2)??'—']];
+    const all=[...columns,...record];
+    const card=panel(title);
+    table(card,all.map(([label])=>label),entries.map(row=>all.map(([,cell])=>cell(row))),title);
+    host.append(card);
+  }
+  function careerRows(raw,id,references) {
+    if(String(raw?.player_id)!==id||!Array.isArray(raw.champion_stats))throw new Error('Invalid career');
+    const seen=new Set();
+    return raw.champion_stats.map(row=>{
+      publicRead(row,id);
+      if(!positive(row?.champion_id)||counter(row.queue_id)==null)throw new Error('Invalid career row');
+      const key=row.queue_id+'/'+row.champion_id;
+      if(seen.has(key))throw new Error('Duplicate career row');
+      seen.add(key);
+      const games=counter(row.wins)!=null&&counter(row.losses)!=null?row.wins+row.losses:null;
+      return previewRow({...row,games,pair:key},references);
+    });
+  }
+  function careerTable(host,entries,option) {
+    const champion=tr('common.playerChampions.champion','Champion'),queue=tr('generated.players.queue','Queue');
+    const roleLabel=tr('generated.stats.role','Role'),roles=new Map(entries.map(row=>[row.roleKey,row.role]));
+    const role=option('role',roleLabel,[['all',tr('generated.players.all','All')],...[...roles].sort()]);
+    const min=Number(option('min',tr('generated.players.minimumMatches','Minimum matches'),[0,1,5,10,25,50,100].map(value=>[String(value),fmt(value)])));
+    const sort=option('sort',tr('generated.players.sortBy','Sort by'),[
+      ['games',tr('generated.players.matches','Matches')],['champion',champion],['queue',queue],
+      ['wins',tr('generated.players.wins','Wins')],['losses',tr('generated.players.losses','Losses')],
+      ['winRate',tr('common.metrics.winRate','Win rate')],['kda',tr('common.metrics.kda','KDA')]
+    ]);
+    const direction=option('direction',tr('generated.players.direction','Direction'),[['desc',tr('generated.champions.descending','Descending')],['asc',tr('generated.champions.ascending','Ascending')]]);
+    const filtered=entries.filter(row=>role==='all'||row.roleKey===role);
+    const byQueue=sort==='queue';
+    const groups=previewGroups(filtered,byQueue?'pair':'champion_id').filter(row=>!min||row.games>=min);
+    const order=direction==='asc'?1:-1;
+    const sortKey=row=>sort==='champion'?row.champion_name:byQueue?privateQueueName(row):row[sort];
+    const compare=(a,b)=>String(a).localeCompare(String(b),locale(),{numeric:true});
+    groups.sort((a,b)=>{
+      const left=sortKey(a),right=sortKey(b);
+      if((left==null)!==(right==null))return left==null?1:-1;
+      const delta=typeof left==='string'?compare(left,right):left-right;
+      return order*delta||compare(a.champion_name,b.champion_name)||a.queue_id-b.queue_id;
+    });
+    if(!groups.length){host.append(paragraph(tr('discovery.players.noObservations','No observations match this selection.')));return;}
+    const totals=previewTotals(groups);
+    previewMetrics(host,totals);
+    const columns=[[champion,profileChampionCell],[roleLabel,row=>row.role]];
+    if(byQueue)columns.unshift([queue,privateQueueName]);
+    previewTable(host,tr('common.playerChampions.title','Champion stats'),groups,columns);
+    const available=extraCounters.filter(([key])=>groups.some(row=>row.total(key)!=null));
+    if(available.length){
+      const title=tr('mctsProfile.statsTitle','Match statistics'),more=n('details','players-panel');
+      more.append(n('summary','players-inline-link',title));
+      table(more,[champion,...(byQueue?[queue]:[]),...available.map(([,key,label])=>tr('generated.matches.'+key,label))],
+        groups.map(row=>[profileChampionCell(row),...(byQueue?[privateQueueName(row)]:[]),...available.map(([key])=>fmt(row.total(key)))]),title);
+      host.append(more);
+    }
+  }
+  function recentRows(raw,id,references,metrics) {
+    const details=new Map();
+    for(const item of Array.isArray(metrics)?metrics:[]){
+      if(item?.source==='mcts'&&item.authoritative===false&&item.stats_eligible===false&&String(item.player_id)===id&&positive(item.match_id)){
+        details.set(String(item.match_id),item);
+      }
+    }
+    return window.DiscoveryArchive.mctsHistory(raw,id).map(row=>{
+      const time=Date.parse(row.entry_datetime);
+      if(!Number.isFinite(time))throw new Error('Invalid match time');
+      const win=row.dodged||!row.win_status?null:row.win_status==='Winner';
+      const detail=details.get(String(row.match_id)),extra={};
+      if(detail&&!row.dodged&&['queue_id','champion_id','task_force','duration_seconds'].every(key=>row[key]!=null&&row[key]===detail[key])){
+        const seconds=counter(detail.time_in_match??detail.duration_seconds);
+        const perMinute=value=>seconds>0&&counter(value)!=null?value*60/seconds:null;
+        Object.assign(extra,{dpm:perMinute(detail.damage),hpm:perMinute(detail.healing),cpm:perMinute(detail.credits),
+          shielding:counter(detail.shielding),objective:counter(detail.objective)});
+      }
+      return previewRow({...row,...extra,time,win,games:1,wins:Number(win===true),losses:Number(win===false)},references);
+    }).sort((a,b)=>b.time-a.time||b.match_id-a.match_id);
+  }
+  function recentSummary(host,entries,title) {
+    const card=panel(title),totals=previewTotals(entries),seconds=totals.total('duration_seconds');
+    const played=seconds==null?'—':Math.floor(seconds/3600)+':'+profileMatchClock(seconds%3600);
+    const newest=entries[0],oldest=entries.at(-1);
+    card.append(n('p','players-meta',date(oldest.entry_datetime)+(oldest===newest?'':' – '+date(newest.entry_datetime))));
+    previewMetrics(card,totals,[[tr('generated.players.playtime','Playtime'),played]]);
+    const streak=entries.findIndex(row=>row.win!==newest.win);
+    const form=n('div','players-inline-list');
+    if(newest.win!=null){
+      form.append(n('span','players-meta',tr('generated.players.streak','Streak')+' · '+fmt(streak<0?entries.length:streak)),privateResult(newest));
+    }
+    for(const row of entries.slice(0,10)){
+      const match=link('','/matches/'+row.match_id+'?player='+row.player_id);
+      match.title=row.champion_name+' · '+date(row.entry_datetime);
+      match.append(privateResult(row));form.append(match);
+    }
+    card.append(form);
+    host.append(card);
+  }
+  function recentBreakdown(host,entries) {
+    const champions=previewGroups(entries,'champion_id').slice(0,5);
+    previewTable(host,tr('generated.stats.topChampions','Top champions'),champions,[[tr('common.playerChampions.champion','Champion'),profileChampionCell]]);
+    previewTable(host,tr('generated.players.queues','Queues'),previewGroups(entries,'queue_id'),[[tr('generated.players.queue','Queue'),privateQueueName]]);
+    const roles=previewGroups(entries,'role'),role=tr('generated.stats.role','Role');
+    if(roles.some(row=>row.role!=='—'))previewTable(host,role,roles,[[role,row=>row.role]]);
+  }
+  function recentChart(host,entries,option) {
+    const labels={kills:tr('generated.players.kills','Kills'),deaths:tr('generated.players.deaths','Deaths'),assists:tr('generated.players.assists','Assists'),
+      winRate:tr('common.metrics.winRate','Win rate'),result:tr('generated.players.result','Result'),duration:tr('generated.matches.duration','Duration')+' (min)'};
+    const choices=[['kda',tr('common.playerChampions.kdaShort','K / D / A')],['winRate',labels.winRate],['result',labels.result],['duration',labels.duration]];
+    for(const [key,label] of [['dpm',tr('common.metrics.dpm','DPM')],['hpm',tr('common.metrics.hpm','HPM')],
+      ['cpm',tr('common.metrics.cpm','CPM')],['shielding',tr('generated.matches.shielding','Shielding')],['objective',tr('generated.matches.objectiveTime','Objective time')]]){
+      const count=entries.filter(row=>row[key]!=null).length;
+      if(count){labels[key]=label+' · '+count+'/'+entries.length;choices.push([key,labels[key]]);}
+    }
+    const metric=option('metric',tr('playerTrends.title','Player trends'),choices);
+    const ids=metric==='kda'?['kills','deaths','assists']:[metric];
+    let wins=0,decided=0;
+    const series=[...entries].reverse().map(row=>{
+      wins+=row.wins;decided+=row.wins+row.losses;
+      return {...row,date:date(row.entry_datetime)+' · '+row.champion_name+' · #'+row.match_id,
+        href:'/matches/'+row.match_id+'?player='+row.player_id,winRate:row.win==null?null:100*wins/decided,
+        result:row.win==null?null:Number(row.win),duration:row.duration_seconds==null?null:row.duration_seconds/60};
+    });
+    const card=panel(tr('playerTrends.title','Player trends')),legend=n('div','players-profile-trend-legend players-inline-list');
+    card.classList.add('players-profile-trends-pro');
+    const colors=['var(--accent)','var(--gold)','var(--lavender)'];
+    ids.forEach((id,index)=>{
+      const line=n('span','players-profile-trend-line');line.style.background=colors[index];
+      legend.append(line,n('span','',labels[id]));
+    });
+    if(metric==='result')legend.append(n('span','players-meta','1 · '+tr('generated.players.win','Win')+' / 0 · '+tr('generated.players.loss','Loss')));
+    if(metric==='winRate')legend.append(n('span','players-meta',tr('playerTrends.cumulative','Cumulative')));
+    card.append(legend);
+    if(series.some(row=>ids.some(id=>row[id]!=null)))trendPlot(card,series,ids,id=>labels[id],metric);
+    else card.append(paragraph(tr('discovery.players.noObservations','No observations match this selection.')));
+    card.append(n('p','players-meta',date(entries.at(-1).entry_datetime)+' → '+date(entries[0].entry_datetime)));
+    host.append(card);
+  }
+  const deckReferences=new Map();
+  async function deckReference(type) {
+    if(!deckReferences.has(type)){
+      const request=fetch('/data/paladins-'+type+'-reference.json',{signal:AbortSignal.timeout(10000)})
+        .then(async response=>{
+          if(!response.ok)throw new Error('Missing deck reference');
+          return new Map(Object.values(await response.json()).map(row=>[Number(row.id),row]));
+        }).catch(()=>{deckReferences.delete(type);return new Map();});
+      deckReferences.set(type,request);
+    }
+    return deckReferences.get(type);
+  }
+  async function previewDecks(ctx,host,raw,id,url,references) {
+    if(String(raw?.player?.id)!==id||!Array.isArray(raw.loadouts))throw new Error('Invalid loadouts');
+    if(!raw.loadouts.length){state(host,tr('mctsProfile.noLoadouts','No loadouts were captured.'));return;}
+    const [cards,talents]=await Promise.all([deckReference('card'),deckReference('talent')]);
+    if(!active(ctx))return;
+    const champion=url.searchParams.get('champion'),deckId=url.searchParams.get('deck');
+    const grid=n('div','players-loadout-decks');
+    for(const deck of raw.loadouts){
+      publicRead(deck,id);
+      if(!Array.isArray(deck?.cards)||deck.cards.some(card=>!positive(card?.id)))throw new Error('Invalid deck');
+      const talent=talents.get(Number(deck.legendary_item_id));
+      const cardIds=new Set(deck.cards.map(card=>cards.get(Number(card.id))?.championId).filter(positive));
+      const championId=deck.champion_id??(cardIds.size===1?[...cardIds][0]:null);
+      if((champion&&String(championId)!==champion)||(deckId&&String(deck.loadout_id)!==deckId))continue;
+      const row=previewRow({...deck,champion_id:championId},references);
+      const item=n('article','players-loadout-deck'),head=n('div','players-loadout-deck-head'),copy=n('div');
+      const fallback=positive(deck.loadout_id)?tr('mctsProfile.loadoutFallback','Loadout #{value1}',{value1:deck.loadout_id}):tr('generated.matches.loadout','Loadout');
+      copy.append(n('strong','',deck.name||fallback));
+      if(positive(deck.legendary_item_id))copy.append(n('span','players-meta',tr('mctsProfile.loadoutTalent','Talent')+' · '+(talent?.name||'#'+deck.legendary_item_id)));
+      head.append(copy,profileChampionCell(row));item.append(head);
+      const icons=n('div','players-loadout-deck-icons'),list=n('div','players-section');
+      for(const card of deck.cards){
+        const ref=cards.get(Number(card.id)),level=counter(card.level)??counter(card.points);
+        const name=ref?.name||card.name||tr('generated.players.cardValue1','Card {value1}',{value1:card.id});
+        const text=name+(level==null?'':' · '+tr('common.playerChampions.level','Lv. {level}',{level:fmt(level)}));
+        list.append(n('div','players-meta',text));
+        if(ref?.iconUrl?.startsWith('/images/')){
+          const icon=n('span','players-loadout-deck-icon'),img=n('img');img.src=ref.iconUrl;img.alt=name;img.loading='lazy';
+          icon.title=text;icon.append(img);
+          if(level!=null)icon.append(n('span','',fmt(level)));
+          icons.append(icon);
+        }
+      }
+      if(icons.children.length)item.append(icons);
+      if(!deck.cards.length)list.append(paragraph(tr('mctsProfile.noLoadoutItems','No items captured')));
+      item.append(list);grid.append(item);
+    }
+    if(!grid.children.length){failure(host,{status:404});return;}
+    host.replaceChildren(grid);
+  }
+  function previewPager(host,id,child,url,older,offset,count) {
+    const nav=n('div','players-controls'),base=child==='charts'?'/stats/player/'+id+'/charts':'/players/'+id+'/matches';
+    function pageLink(text,next) {
+      const params=new URLSearchParams(url.search);
+      if(next==null){params.delete('older');params.delete('offset');}
+      else{params.set('older','1');params.set('offset',String(next));}
+      const query=params.toString();
+      nav.append(link(text,base+(query?'?'+query:''),'reference-filter'));
+    }
+    if(older)pageLink(tr('generated.players.recentMatches','Recent matches'),null);
+    if(older&&offset>0)pageLink(tr('generated.players.previous','Previous'),Math.max(0,offset-50));
+    if(!older||count===50)pageLink(tr('history.loadOlderMatches','Load older matches'),older?offset+50:0);
+    host.append(nav);
+  }
+  async function previewProfile(ctx,id,child,url,view) {
+    const base='/players/'+id;
+    const raw=publicRead(await previewRead(base),id);
+    const player=window.DiscoveryArchive.mctsProfile(raw,id);
+    if(!active(ctx))return;
+    previewHero(ctx,id,child,raw,player);
+    if(!child)previewCareerSummary(ctx,id);
+    const host=n('div','players-profile-tab-content');
+    ctx.body.append(host);
+    state(host,tr('generated.players.loading','Loading…'));
+    const older=Boolean(child)&&url.searchParams.get('older')==='1';
+    const offset=older&&/^\d{1,7}$/.test(url.searchParams.get('offset'))?Number(url.searchParams.get('offset')):0;
+    const capture=child==='champions'&&url.searchParams.get('reference')==='capture';
+    const path=child==='champions'?base+'/mcts-profile'+(capture?'?reference=capture':''):
+      child==='loadouts'?base+'/loadouts':window.DiscoveryArchive.playerMatches(id,older,50,offset);
+    try{
+      const [data,references]=await Promise.all([previewRead(path),championReferences().catch(()=>null)]);
+      if(!active(ctx))return;
+      publicRead(data,id);
+      if(child==='loadouts')return await previewDecks(ctx,host,data,id,url,references);
+      host.replaceChildren();
+      if(child==='champions'){
+        if(capture!==(data?.previewReference==='MCTS capture'))throw new Error('Career source mismatch');
+        const entries=careerRows(data,id,references);
+        if(!entries.length){state(host,tr('common.playerChampions.empty','No champion stats are available yet.'));return;}
+        if(capture)host.append(n('strong','players-meta','MCTS · '+tr('mctsProfile.capturedAt','Captured')+' · '+id));
+        if(Number.isFinite(Date.parse(data.captured_at_utc)))host.append(n('span','players-meta',tr('common.playerChampions.updated','Updated')+' '+date(data.captured_at_utc)));
+        previewFilters(ctx,host,url,view,entries,careerTable);
+        return;
+      }
+      const entries=recentRows(data,id,references,raw.match_metrics);
+      if(!entries.length){
+        state(host,older?tr('history.noOlderMatches','No older matches found.'):tr('generated.players.noMatchesRecordedYet','No matches recorded yet.'));
+        previewPager(host,id,child,url,older,offset,0);return;
+      }
+      previewFilters(ctx,host,url,view,entries,(output,filtered,option)=>{
+        if(!filtered.length){
+          output.append(paragraph(tr('discovery.players.noObservations','No observations match this selection.')));
+          previewPager(output,id,child,url,older,offset,entries.length);
+          return;
+        }
+        const title=older?tr('history.older','Older')+' · '+tr('generated.players.matches','Matches'):tr('generated.players.recentMatches','Recent matches');
+        recentSummary(output,filtered,title);
+        if(child!=='matches')recentChart(output,filtered,option);
+        if(!child)recentBreakdown(output,filtered);
+        if(child!=='charts')output.append(privateMatchSection(filtered,tr('generated.players.matches','Matches'),id));
+        previewPager(output,id,child,url,older,offset,entries.length);
+      });
+    }catch(error){
+      if(!active(ctx))return;
+      const status=Number(error?.status??error?.statusCode);
+      if(previewDenied(error)){clearPreview(ctx,id,error);return;}
+      const retry=()=>showProfile(url.pathname+url.search,[null,id,child]);
+      if(status===400&&['champions','loadouts'].includes(child))state(host,previewUnavailable(child),retry);
+      else failure(host,error,retry);
+    }
+  }
   async function showProfile(path,match) {
     const id=match[1],child=match[2]||'',url=new URL(path,location.origin),view='player-'+id+(child?'-'+child:'-overview');
     const ctx=begin(view,ui('generated.players.player','Player')+' '+id,child?'/players/'+id:'/players');const shellBody=ctx.body;
     try {
+      if(window.DiscoveryApi?.mctsPreview===true&&['','matches','champions','loadouts','charts'].includes(child))return await previewProfile(ctx,id,child,url,view);
       // Outage mapping: a canonical overview visit is mapped onto the validated MCTS
       // source and re-rendered through this module's existing profile shell (no
       // duplicate layout). The temporary URL switch commits only AFTER the raw
@@ -807,6 +1242,7 @@
   }
 
   async function showLoadout(path,match) {
+    if(window.DiscoveryApi?.mctsPreview===true)return showProfile('/players/'+match[1]+'/loadouts?champion='+match[2]+(match[3]?'&deck='+match[3]:''),[null,match[1],'loadouts']);
     const id=match[1],champion=match[2],deckId=match[3];if(!deckId){await showProfile('/players/'+id+'/loadouts?champion='+champion,[null,id,'loadouts']);return;}
     await loadView('player-'+id+'-loadout-'+deckId,tr('generated.matches.loadout','Loadout'),'/players/'+id+'/loadouts?champion='+champion,async()=>{
       const [data,rosterResponse,profileData]=await Promise.all([App.request('/players/'+id+'/loadouts/decks/'+deckId),fetch('/data/champion-data.json',{signal:AbortSignal.timeout(10000)}),profile(id).catch(()=>null)]);if(!rosterResponse.ok)throw Error('Card reference unavailable');return{data,roster:await rosterResponse.json(),player:profileData?.player};

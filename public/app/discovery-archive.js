@@ -1,3 +1,4 @@
+// rust-exception: rung 4. The existing browser DOM module runs in JavaScript and cannot import Rust directly.
 /* Explicit older-data requests. Constructing or resetting a loader performs no I/O. */
 (() => {
   'use strict';
@@ -114,7 +115,7 @@
    *  with task_force 1/2 balanced 5v5; unique positive public ids with
    *  non-empty names and no private slot; the only tolerated zero id is a
    *  safely masked slot (player_id 0 + 'Private' + private_slot equal to
-   *  roster_slot); bounded non-negative integer scoreboard stats; a real bans
+   *  roster_slot); explicit null or non-negative integer stats; a real bans
    *  array with matching match ids, unique ban slots and bounded champion
    *  pairs; a fact mirror structurally identical to match/players/bans
    *  regardless of JSON object key order; and no nested provider access
@@ -134,6 +135,13 @@
     if (!publicDecimal(matchIdValue) || String(matchIdValue) !== String(matchId)) {
       throw new Error('MCTS match ownership mismatch');
     }
+    if (match.winning_task_force != null && ![1, 2].includes(match.winning_task_force)) throw new Error('MCTS match winner invalid');
+    for (const key of ['map', 'region', 'queue_name', 'entry_datetime']) {
+      if (match[key] != null && typeof match[key] !== 'string') throw new Error('MCTS match header invalid');
+    }
+    for (const key of ['queue_id', 'duration_seconds', 'team1_score', 'team2_score']) {
+      if (match[key] != null && !nonNegativeInteger(match[key])) throw new Error('MCTS match header stat invalid');
+    }
     const fact = item.fact;
     if (!fact || typeof fact !== 'object' || Array.isArray(fact)) throw new Error('MCTS match fact missing');
     if (!marked(fact)) throw new Error('MCTS match fact failed source validation');
@@ -145,11 +153,30 @@
       }
       if (player.task_force !== 1 && player.task_force !== 2) throw new Error('MCTS match roster task_force invalid');
       forces[player.task_force]++;
-      for (const field of DETAIL_STATS) if (!nonNegativeInteger(player[field])) throw new Error('MCTS match roster stat invalid');
+      for (const field of DETAIL_STATS) if (player[field] !== null && !nonNegativeInteger(player[field])) throw new Error('MCTS match roster stat invalid');
+      for (const field of ['kills_bot', 'damage_structure', 'healing_self', 'time_in_match', 'multi_kill_max', 'killing_spree_max']) {
+        if (player[field] != null && !nonNegativeInteger(player[field])) throw new Error('MCTS match roster stat invalid');
+      }
+      if (player.champion_name != null && typeof player.champion_name !== 'string') throw new Error('MCTS match champion invalid');
+      if (player.damage_breakdown_available === true && (!nonNegativeInteger(player.damage_done_in_hand) ||
+          player.damage_done_physical == null || player.damage_done_in_hand > player.damage_done_physical)) {
+        throw new Error('MCTS match damage breakdown invalid');
+      }
+      for (const [group, field] of [['talents', 'talent'], ['cards', 'card'], ['items', 'item']]) {
+        if (player[group] == null) continue;
+        if (!Array.isArray(player[group]) || player[group].some(entry => !entry || typeof entry !== 'object' || Array.isArray(entry) ||
+            (entry[field + '_id'] != null && !nonNegativeInteger(entry[field + '_id'])) ||
+            (entry[field + '_name'] != null && typeof entry[field + '_name'] !== 'string') ||
+            (entry[field + '_level'] != null && !nonNegativeInteger(entry[field + '_level'])))) {
+          throw new Error('MCTS match loadout invalid');
+        }
+      }
       if (!marked(player)) throw new Error('MCTS match roster entry failed source validation');
       if (player.player_id === 0) {
         // Zero ids are only accepted as a safely masked private slot.
-        if (player.player_name !== 'Private' || player.private_slot !== player.roster_slot) {
+        if (player.player_name !== 'Private' || player.private_slot !== player.roster_slot ||
+            player.private_player_id != null || player.private_account_display_name != null ||
+            player.private_account_alias != null || player.profile_snapshot != null) {
           throw new Error('MCTS match roster zero id is not a safe mask');
         }
       } else {

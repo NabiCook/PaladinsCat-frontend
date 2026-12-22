@@ -34,11 +34,14 @@ Render path: the two pages are the shell views rendered by `public/app/discovery
 
 ## Relay lane (dev-only live data)
 
-`scripts/mcts-relay-lane.mjs` serves nine routes from the VPS relay's single `POST /v1/call` operation
+`scripts/mcts-relay-lane.mjs` maps ten operations from the VPS relay's single `POST /v1/call` operation
 surface, so a local `next dev` reads live MCTS data through `NEXT_SERVER_API_URL` with no bespoke fetch in any React
-component. The four player and match routes carry the shipped consumers' own shapes and every projection is imported
-from this fixture lane's mappers (`mapProfileEnvelope`, `mapMctsProfileEnvelope`, `mapHistoryEnvelope`,
-`mapMatchEnvelope`), so the two lanes are drop-in interchangeable rather than merely similar. The five catalogue and
+component. In development the launcher sets `PALADINSCAT_MCTS_PREVIEW=1`. Only that shell
+enables the MCTS-first player, chart and match views. They work independently of the Hi-Rez status gate.
+The ordinary dev launcher and production use the existing API routes. `local/api-before-mcts-feb95c7e`
+marks the prior committed API state. Preserve uncommitted files separately.
+The live lane shares catalogue lookups with the fixture mapper and constructs the full fact mirror in
+`scripts/mcts-live-data.mjs`. The five catalogue and
 activity routes serve the relay envelope the wrapper produced, after the lane re-checks its marks and collection
 counts, because no shipped consumer shape exists for them yet.
 
@@ -71,10 +74,12 @@ interface, and the relay it reads stays on the tailnet interface — the relay i
 | Route | Relay operation | Served |
 | --- | --- | --- |
 | `GET /health` | `GET /health` | `200 {status:"ok", source:"mcts-relay", relay, lines:{mcts:{state, healthy, stopReason, activeIdentities}}, relayHealth}` only when the relay answers and its MCTS line is healthy; otherwise `503 {status:"unavailable", reason:"relay-unreachable"\|"mcts-unhealthy", lines, relayHealth}` — never a configuration check dressed as readiness |
-| `GET /players/:id` | `mcts.player.profile` | the public-profile projection, marked provisional: `{source:"mcts", stats_eligible:false, authoritative:false, provisional:true, player:{id, name, level?, avatar_id?, avatar?}, dataStatus, provenance}`. A privacy refusal is `404 {reason:"source_private_profile"}` and a genuine not-found is `404 {reason:"public_profile_missing"}`, neither carrying a profile-shaped body, so the `/players/{id}` → `/players/{id}/mcts-profile` fallback still fires |
-| `GET /players/:id/mcts-profile` | `mcts.player.profile` | the career projection: identity at the root, `champion_stats[]`, `champions[]`, `matches[]`, `mastery`, plus `unavailable:[…]` naming any section the relay cannot supply. A payload with no career section is `502 {error:"career_unavailable", reason:"career_not_supplied"}`; a refused private profile is `502 {error:"career_unavailable", reason:"source_private_profile"}` |
+| `GET /players/:id` | `mcts.player.profile` | Verified public identity, optional level and avatar, `observed_at` and session `match_metrics`. Private or missing player returns 404 with a reason. No private fallback. |
+| `GET /players/:id/mcts-profile` | `mcts.player.champions` | Public career, champion and queue dictionary, match index and mastery availability. A missing career returns 502. The live lane checks the public identity before serving any section. |
 | `GET /players/:id/matches` | `mcts.player.matches` | **a bare** marked history array (`[{source:"mcts", stats_eligible:false, authoritative:false, player_id, match_id, …}]`) in the archive column allowlist, sliced from one window by `limit` (default `25`, max `50`) and `offset`, with `x-mcts-coverage: window`, `x-mcts-row-count` and `x-mcts-window-count`. A window that changes under an in-progress traversal is `409 {reason:"source_changed_mid_traversal"}` instead of a silent skip |
-| `GET /matches/:id` | `mcts.match.detail` | the match projection `{matches:[{match, players[], bans[], fact:{match_id, players[]}}], dataStatus, provenance}`. A payload that cannot fill a ten-slot balanced scoreboard with map, region, queue name and bans is `502 {error:"match_unprojectable", reason:"<the missing field>"}` — never a partial or synthetic scoreboard, never a false `404` |
+| `GET /matches/:id` | `mcts.match.detail` | One marked match and exact fact mirror, ten balanced roster slots, explicit bans and masked identities. A 502 may include the requested public player's personal summary after ownership and history checks. |
+| `GET /players/:id/loadouts` | `mcts.player.loadouts` | Saved decks and known card data. Inventory is excluded. |
+| `GET /archive/players/:id/matches` | `mcts.player.matches` | Previously observed public events outside the current window, newest first. |
 | `GET /catalog/profile-classes` | `mcts.catalog.profileClasses` | the wrapper's own envelope, re-checked before it is served: `{source:"mcts", stats_eligible:false, authoritative:false, class_count, classes:[{profile_id, class_name, class_msg_id, desc_msg_id}]}`, `x-mcts-coverage: catalog`. The reply is `502 {errorCode:"RELAY_BAD_RESULT"}` when a mark is missing, `classes` is not an array, `class_count` disagrees with the row count, or a `profile_id` is absent, non-positive or repeated |
 | `GET /catalog/profile-class-voice-packs` | `mcts.catalog.voicePacks` | the same gate over `{voice_pack_count, voice_packs:[{item_id, item_type_value_id, item_subtype_value_id, quality_value_id, icon_id, name_msg_id, desc_msg_id, required_level, use_leveling_flag, obtainability_value_id}]}`, keyed by `item_id`, `x-mcts-coverage: catalog` |
 | `GET /esports/matchups` | `mcts.esports.matchups` | the same gate over `{event_count, events[…], matchup_count, matchups[…], team_count, teams}`, keyed by `esports_event_id` and `esports_matchup_id`; `teams` is empty and `team_count` is `0` by contract, `x-mcts-coverage: esports` |
@@ -96,10 +101,30 @@ for the no-argument catalogue and activity reads) + source generation, one upstr
 identical concurrent reads coalesced, bounded entry count, and
 `Cache-Control: no-store` to the browser. Errors, privacy refusals and malformed results are never cached; there is
 no prefetch, no polling, no retry and no stale-on-error, and a confirmed transport failure clears the generation.
-**There is no fixture fallback**: a broken relay half answers a 5xx instead of quietly serving captured rows.
+Relay failures keep their live error. A failed call never substitutes a comparison record.
 
-Unit tests: `npm run test:mcts-live` — `scripts/mcts-relay-lane.test.mjs` against a stub relay on an ephemeral
-loopback port, and `scripts/mcts-live-dev.test.mjs` for the launcher's refusal rules. No network.
+### Local history and optional controls
+
+The dev launcher stores projected history in `MCTS_HISTORY_FILE` (default `.next-mcts-live/mcts-history.sqlite`).
+This SQLite file is local and separate from the short-lived request cache. Rows are keyed by relay, player and
+match. A privacy refusal clears that player's observations. Older history requires the public identity and
+a successful current window. The charts join public counters from matches the viewer opened with a player link.
+Only matching player, match, champion, queue, team and duration are eligible. Missing metrics stay unavailable.
+
+Set these variables before starting `npm run dev:mcts-live` to enable explicit local controls. Neither file
+is bundled or fetched automatically.
+
+- `MCTS_REFERENCE_CAREER_FILE` points to WatchCat's decoded `data/paladins-8.1/probe/response_corpus/REQUEST_HISTORY_AGGREGATE.json`.
+  Open `/players/13874728/champions?reference=capture&queue=486`. The first complete response carries 41 rows.
+  The lane checks its identity against the public profile and keeps the capture out of live history.
+- `MCTS_REFERENCE_MATCH_FILE` points to the public deferred `match` JSON object from
+  [Tempest Stats](https://stats.lowrezstudio.com/matches/1283468576). Open
+  `/matches/1283468576?reference=tempest`. This is a website projection. It supplies no proof of the
+  underlying MCTS response. Shop tiers convert to zero-based levels once. The displayed Siege score follows
+  `scoreboard.rs`. Existing guest, account and verified visibility applies.
+
+Run `npm run test:mcts-live` for the loopback adapter, launcher and DOM/React consumer suites. The two real
+capture cases run when their corresponding file is configured. All other cases run without external network.
 
 ## Captured data
 

@@ -1,3 +1,4 @@
+// rust-exception: rung 4. The existing browser DOM module runs in JavaScript and cannot import Rust directly.
 /* Match and leaderboard views reuse app/matches, app/players and lib/api-client.ts contracts. */
 (() => {
   'use strict';
@@ -115,26 +116,161 @@
   }
 
   let scoreboardModule;
-  function loadScoreboard() { return scoreboardModule ||= import('./discovery-scoreboard.js?v=13').catch(error => { scoreboardModule = null; throw error; }); }
+  function loadScoreboard() {
+    return scoreboardModule ||= (window.DiscoveryApi?.mctsPreview === true
+      ? import('./discovery-scoreboard.js?v=14')
+      : import('./discovery-scoreboard.js?v=13')).catch(error => { scoreboardModule = null; throw error; });
+  }
+
+  // A failed full detail lookup can still carry the requesting player's history row.
+  // It is never a roster and cannot grant access to match-only sections.
+  async function matchSummary(output, raw, player, id, current, retry) {
+    let row;
+    try { [row] = window.DiscoveryArchive.mctsHistory([raw], player); }
+    catch { return false; }
+    if (String(row.match_id) !== id) return false;
+    const champion = row.champion_name || (row.champion_id && (await roster().catch(() => [])).find(c => c.id === row.champion_id)?.name);
+    if (!current()) return true;
+    const section = el('section', 'discovery-panel match-detail-section');
+    const notice = el('p', 'discovery-copy', message('generated.matches.matchDetailsUnavailable', 'Match details unavailable'));
+    notice.setAttribute('role', 'status');
+    const title = el('h2');
+    title.append(link(message('mctsProfile.playerId', 'Player #{value1}', {value1:player}), '/players/' + player + '/matches'));
+    const result = row.dodged || !row.win_status ? '—' : row.win_status === 'Winner'
+      ? message('generated.matches.win','Win') : message('generated.matches.defeat','Defeat');
+    const queue = ({
+      486: ['generated.matches.ranked', 'Ranked'], 424: ['stats.performance.siege', 'Siege'],
+      437: ['discovery.mode.payload', 'Payload'], 452: ['stats.performance.onslaught', 'Onslaught'],
+      469: ['stats.scope.teamDeathmatch', 'Team Deathmatch'],
+    })[row.queue_id];
+    const metrics = el('dl', 'players-metrics');
+    for (const [key, label, value] of [
+      ['generated.matches.champion', 'Champion', champion || (row.champion_id ? '#' + row.champion_id : '—')],
+      ['generated.players.queue', 'Queue', queue ? message(...queue) : '#' + row.queue_id],
+      ['generated.matches.date.eb9a4bc', 'Date', date(row.entry_datetime)],
+      ['generated.matches.duration', 'Duration', duration(row.duration_seconds)],
+      ['generated.players.result', 'Result', result],
+      ['common.metrics.kda', 'KDA', [row.kills, row.deaths, row.assists].map(value => fmt(value)).join(' / ')],
+      ['generated.matches.damage', 'Damage', fmt(row.damage_done)],
+      ['generated.matches.healing', 'Healing', fmt(row.healing)],
+      ['generated.matches.credits', 'Credits', fmt(row.gold_earned)],
+    ]) {
+      const pair = el('div');
+      pair.append(el('dt', '', message(key, label)), el('dd', '', value));
+      metrics.append(pair);
+    }
+    section.append(notice, title, metrics, button(message('async.tryAgain', 'Try again'), retry));
+    output.classList.remove('discovery-state');
+    output.replaceChildren(section);
+    return true;
+  }
 
   async function matchDetail(path, match) {
-    const id = match[1], view = 'match-detail-' + id, host = A.createPage(view,message('generated.players.matchValue1','Match {value1}',{value1:id}),'Matches'); window.DiscoveryScoreboard?.destroy(host.querySelector('[data-scoreboard-root]')); heading(host,message('generated.players.matchValue1','Match {value1}',{value1:id})); host.querySelector('h1').classList.add('dashboard-match-heading'); const output = el('div'); const actions = el('div','dashboard-match-actions'); const share = el('button','dashboard-share-link',message('discovery.match.share','Copy link')); share.type='button'; share.setAttribute('aria-live','polite'); share.addEventListener('click', async () => { const url = location.origin + '/matches/' + id + (older ? '?source=archive' : ''); try { await navigator.clipboard.writeText(url); } catch { const box = el('input','dashboard-share-fallback'); box.value = url; box.readOnly = true; host.append(box); box.select(); try { document.execCommand('copy'); } catch {} box.remove(); } share.textContent = message('discovery.match.share.copied','Link copied'); setTimeout(() => { share.textContent = message('discovery.match.share','Copy link'); }, 2000); }); let older=new URL(path,location.origin).searchParams.get('source')==='archive',requestController; const olderAction=el('button','reference-filter',message('history.loadOlderMatch','Load older match')); olderAction.type='button'; olderAction.addEventListener('click',()=>{if(older)void load(true);else A.navigate('/matches/'+id+'?source=archive');}); actions.append(share); if(!older)actions.append(olderAction); host.append(actions, output); A.open(view); const leave=()=>{if(A.currentPath()!==path){requestController?.abort();document.removeEventListener('discovery:view-changed',leave);}};document.addEventListener('discovery:view-changed',leave);
-    const load = async refresh => { requestController?.abort();const controller=new AbortController();requestController=controller;olderAction.disabled=true; olderAction.setAttribute('aria-pressed',String(older)); window.DiscoveryScoreboard?.destroy(output.querySelector('[data-scoreboard-root]')); const seq=begin(output,message("async.loading","Loading match…")); try { const [raw,identity] = await Promise.all([A.request(window.DiscoveryArchive.match(id,older),{timeoutMs:130000,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(130000)])}),A.getUser(true),loadScoreboard()]); if(!latest(output,seq)||!output.isConnected||A.currentPath()!==path)return; if(!Array.isArray(raw.matches)||!raw.matches.length){state(output,message(older?'history.noOlderMatches':'generated.search.matchNotFound',older?'No older matches found.':'Match not found.'));return;} let detail = await window.DiscoveryMatchFeatures.prepare(raw); if(!latest(output,seq)||!output.isConnected||A.currentPath()!==path)return; if(!detail?.match||!Array.isArray(detail.players)) throw Error('Match data is unavailable.'); detail = await window.DiscoveryScoreboard.withCurrentStoredModeration(detail).catch(()=>detail); if(!latest(output,seq)||!output.isConnected||A.currentPath()!==path)return; const access=window.DiscoveryMatchFeatures.access(detail,identity); output.replaceChildren(); output.classList.remove('discovery-state'); const scoreboard=el('div','dashboard-match-scoreboard'); scoreboard.dataset.scoreboardRoot=''; output.append(scoreboard); if (older && (['partial','unverified'].includes(raw.quality ?? raw.dataStatus?.status) || raw.stats_eligible === false || detail.players.length < 10)) { const warning=el('p','discovery-copy',message('history.archiveUnverified','Archived match data may be incomplete or unverified; its statistics may not be eligible for aggregation.')); warning.setAttribute('role','status'); output.append(warning); } if (!window.DiscoveryScoreboard) throw Error('Scoreboard unavailable.'); window.DiscoveryScoreboard.mount(scoreboard,detail,identity);
-      if(access.loadouts) await window.DiscoveryMatchFeatures.renderLoadouts(output,detail,()=>latest(output,seq)&&output.isConnected&&A.currentPath()===path); if(!latest(output,seq)||!output.isConnected||A.currentPath()!==path)return;
-      if(access.fullDetails) await window.DiscoveryMatchFeatures.render(output,detail,()=>latest(output,seq)&&output.isConnected&&A.currentPath()===path); if(!latest(output,seq)||!output.isConnected||A.currentPath()!==path)return;
-      const snapshots=access.fullDetails ? detail.snapshots||detail.rating_snapshots||detail.ratingSnapshots||[] : [];
-      if(snapshots.length){
-        const section=el('section','discovery-panel match-detail-section match-ratings'),ratingFmt=value=>value==null?'—':A.formatNumber(value,{minimumFractionDigits:2,maximumFractionDigits:2});
-        const change=value=>value==null?'—':(Number(value)>=0?'+':'')+ratingFmt(value);
-        const ratingPlayer=row=>Number(row.player_id)>0?playerLink(row,row.player_name||String(row.player_id),'/players/'+row.player_id):el('span','',row.player_name||'—');
-        section.append(el('h2','',message('generated.matches.ratingChangesGlicko2','Rating changes (Glicko-2)')));
-        const normalized=snapshots.map(normalizeRatingSnapshot),desktop=el('div','match-ratings-table');
-        table(desktop,[message('generated.players.player','Player'),message('generated.matches.before','Before (μ)'),message('generated.matches.after','After (μ)'),'Δμ',message('generated.matches.before.a76e1e6','Before (φ)'),message('generated.matches.after.fb704e3','After (φ)')],normalized.map(r=>[ratingPlayer(r),ratingFmt(r.mu_before),ratingFmt(r.mu_after),change(r.mu_change),ratingFmt(r.phi_before),ratingFmt(r.phi_after)]));section.append(desktop);
-        const mobile=el('div','match-ratings-mobile');for(const row of normalized){const card=el('article','match-rating-card'),header=el('div','match-rating-header');header.append(ratingPlayer(row),el('strong','',change(row.mu_change)));card.append(header);const list=el('dl','match-rating-grid');for(const [key,fallback,before,after] of [['generated.matches.rating','Rating',row.mu_before,row.mu_after],['generated.matches.deviation','Deviation',row.phi_before,row.phi_after]]){const item=el('div');item.append(el('dt','',message(key,fallback)),el('dd','',ratingFmt(before)+' → '+ratingFmt(after)));list.append(item);}card.append(list);mobile.append(card);}section.append(mobile);output.append(section);
+    const id = match[1], view = 'match-detail-' + id;
+    const params = new URL(path,location.origin).searchParams, older = params.get('source') === 'archive';
+    const preview = !older && window.DiscoveryApi?.mctsPreview === true;
+    const candidate = params.get('player');
+    const player = preview && /^[1-9]\d*$/.test(candidate) && Number.isSafeInteger(Number(candidate)) ? candidate : null;
+    const reference = preview && params.get('reference') === 'tempest';
+    const context = [player && 'player=' + player, reference && 'reference=tempest'].filter(Boolean).join('&');
+    const host = A.createPage(view,message('generated.players.matchValue1','Match {value1}',{value1:id}),'Matches');
+    window.DiscoveryScoreboard?.destroy(host.querySelector('[data-scoreboard-root]'));
+    heading(host,message('generated.players.matchValue1','Match {value1}',{value1:id}));
+    host.querySelector('h1').classList.add('dashboard-match-heading');
+    const output = el('div'), actions = el('div','dashboard-match-actions');
+    const share = el('button','dashboard-share-link',message('discovery.match.share','Copy link'));
+    share.type='button'; share.setAttribute('aria-live','polite');
+    share.addEventListener('click', async () => {
+      const url = location.origin + '/matches/' + id + (older ? '?source=archive' : context ? '?' + context : '');
+      try { await navigator.clipboard.writeText(url); }
+      catch { const box = el('input','dashboard-share-fallback'); box.value = url; box.readOnly = true; host.append(box); box.select(); try { document.execCommand('copy'); } catch {} box.remove(); }
+      share.textContent = message('discovery.match.share.copied','Link copied');
+      setTimeout(() => { share.textContent = message('discovery.match.share','Copy link'); }, 2000);
+    });
+    let requestController;
+    const olderAction=el('button','reference-filter',message('history.loadOlderMatch','Load older match'));
+    olderAction.type='button';
+    olderAction.addEventListener('click',()=>{if(older)void load(true);else A.navigate('/matches/'+id+'?source=archive');});
+    actions.append(share);
+    if(!older && !preview) actions.append(olderAction);
+    host.append(actions, output);
+    A.open(view);
+    const leave=()=>{if(A.currentPath()!==path){requestController?.abort();document.removeEventListener('discovery:view-changed',leave);}};
+    document.addEventListener('discovery:view-changed',leave);
+    const load = async () => {
+      requestController?.abort();
+      const controller=new AbortController();
+      requestController=controller;
+      olderAction.disabled=true;
+      olderAction.setAttribute('aria-pressed',String(older));
+      window.DiscoveryScoreboard?.destroy(output.querySelector('[data-scoreboard-root]'));
+      const seq=begin(output,message("async.loading","Loading match…"));
+      const current=()=>latest(output,seq)&&output.isConnected&&!controller.signal.aborted&&A.currentPath()===path;
+      try {
+        const endpoint = preview ? window.DiscoveryArchive.mctsMatch(id) + (context ? '&' + context : '') : window.DiscoveryArchive.match(id,older);
+        const [raw,identity] = await Promise.all([
+          A.request(endpoint,{timeoutMs:130000,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(130000)])}),
+          A.getUser(true),loadScoreboard()
+        ]);
+        if(!current())return;
+        if(preview) {
+          window.DiscoveryArchive.mctsMatchDetail(raw,id);
+          const source = raw.previewReference, nestedSource = raw.dataStatus?.reference;
+          if (reference ? source !== 'Tempest Stats' || (nestedSource != null && nestedSource !== source)
+              : source != null || nestedSource != null) throw Error('Unexpected match source');
+        }
+        if(!Array.isArray(raw.matches)||!raw.matches.length){state(output,message(older?'history.noOlderMatches':'generated.search.matchNotFound',older?'No older matches found.':'Match not found.'));return;}
+        let detail = await window.DiscoveryMatchFeatures.prepare(raw);
+        if(!current())return;
+        if(!detail?.match||!Array.isArray(detail.players)) throw Error('Match data is unavailable.');
+        if(!preview) detail = await window.DiscoveryScoreboard.withCurrentStoredModeration(detail).catch(()=>detail);
+        if(!current())return;
+        const access=window.DiscoveryMatchFeatures.access(detail,identity);
+        output.replaceChildren();
+        output.classList.remove('discovery-state');
+        if(reference) output.append(el('p','discovery-copy',raw.previewReference));
+        const scoreboard=el('div','dashboard-match-scoreboard');
+        scoreboard.dataset.scoreboardRoot='';
+        output.append(scoreboard);
+        if (older && (['partial','unverified'].includes(raw.quality ?? raw.dataStatus?.status) || raw.stats_eligible === false || detail.players.length < 10)) {
+          const warning=el('p','discovery-copy',message('history.archiveUnverified','Archived match data may be incomplete or unverified; its statistics may not be eligible for aggregation.'));
+          warning.setAttribute('role','status');
+          output.append(warning);
+        }
+        if (!window.DiscoveryScoreboard) throw Error('Scoreboard unavailable.');
+        window.DiscoveryScoreboard.mount(scoreboard,detail,identity);
+        if(access.loadouts) await window.DiscoveryMatchFeatures.renderLoadouts(output,detail,current);
+        if(!current())return;
+        if(access.fullDetails) await window.DiscoveryMatchFeatures.render(output,detail,current);
+        if(!current())return;
+        const snapshots=access.fullDetails ? detail.snapshots||detail.rating_snapshots||detail.ratingSnapshots||[] : [];
+        if(snapshots.length){
+          const section=el('section','discovery-panel match-detail-section match-ratings'),ratingFmt=value=>value==null?'—':A.formatNumber(value,{minimumFractionDigits:2,maximumFractionDigits:2});
+          const change=value=>value==null?'—':(Number(value)>=0?'+':'')+ratingFmt(value);
+          const ratingPlayer=row=>Number(row.player_id)>0?playerLink(row,row.player_name||String(row.player_id),'/players/'+row.player_id):el('span','',row.player_name||'—');
+          section.append(el('h2','',message('generated.matches.ratingChangesGlicko2','Rating changes (Glicko-2)')));
+          const normalized=snapshots.map(normalizeRatingSnapshot),desktop=el('div','match-ratings-table');
+          table(desktop,[message('generated.players.player','Player'),message('generated.matches.before','Before (μ)'),message('generated.matches.after','After (μ)'),'Δμ',message('generated.matches.before.a76e1e6','Before (φ)'),message('generated.matches.after.fb704e3','After (φ)')],normalized.map(r=>[ratingPlayer(r),ratingFmt(r.mu_before),ratingFmt(r.mu_after),change(r.mu_change),ratingFmt(r.phi_before),ratingFmt(r.phi_after)]));section.append(desktop);
+          const mobile=el('div','match-ratings-mobile');for(const row of normalized){const card=el('article','match-rating-card'),header=el('div','match-rating-header');header.append(ratingPlayer(row),el('strong','',change(row.mu_change)));card.append(header);const list=el('dl','match-rating-grid');for(const [key,fallback,before,after] of [['generated.matches.rating','Rating',row.mu_before,row.mu_after],['generated.matches.deviation','Deviation',row.phi_before,row.phi_after]]){const item=el('div');item.append(el('dt','',message(key,fallback)),el('dd','',ratingFmt(before)+' → '+ratingFmt(after)));list.append(item);}card.append(list);mobile.append(card);}section.append(mobile);output.append(section);
+        }
+        if(detail.access?.remaining != null){const remaining=el('p','discovery-copy');remaining.setAttribute('role','status');A.setText(remaining,message('matches.freeLookupsRemaining','{count} free match lookups remaining',{count:detail.access.remaining}));output.append(remaining);}
+        A.setText(host.querySelector('h1'),message('generated.players.matchValue1','Match {value1}',{value1:id}));
+      } catch(error) {
+        if(!current())return;
+        const retry = () => void load();
+        if (player && !reference && error.status === 502 && error.data?.summary &&
+            await matchSummary(output, error.data.summary, player, id, current, retry)) return;
+        const permanent=error.code==='COLD_ARCHIVE_INCOMPLETE'||error.code==='COLD_ARCHIVE_INVALID';
+        const copy=error.code==='COLD_ARCHIVE_INCOMPLETE'?message('history.archiveIncomplete','Stored match data is incomplete: the player roster is missing.')
+          : error.code==='COLD_ARCHIVE_INVALID'?message('history.archiveInvalid','Stored match data failed validation and cannot be displayed.')
+          : preview && !error.status ? message('generated.matches.matchDetailsUnavailable','Match details unavailable')
+          : message('async.couldNotLoad',error.message);
+        if(current()) state(output,copy,permanent?undefined:retry);
+      } finally {
+        if(current()){output.setAttribute('aria-busy','false');olderAction.disabled=false;}
       }
-      if(detail.access?.remaining != null){const remaining=el('p','discovery-copy');remaining.setAttribute('role','status');A.setText(remaining,message('matches.freeLookupsRemaining','{count} free match lookups remaining',{count:detail.access.remaining}));output.append(remaining);}
-      A.setText(host.querySelector('h1'),message('generated.players.matchValue1','Match {value1}',{value1:id}));
-    }catch(error){if(latest(output,seq)&&output.isConnected&&A.currentPath()===path){const permanent=error.code==='COLD_ARCHIVE_INCOMPLETE'||error.code==='COLD_ARCHIVE_INVALID';const copy=error.code==='COLD_ARCHIVE_INCOMPLETE'?message('history.archiveIncomplete','Stored match data is incomplete: the player roster is missing.'):error.code==='COLD_ARCHIVE_INVALID'?message('history.archiveInvalid','Stored match data failed validation and cannot be displayed.'):message('async.couldNotLoad',error.message);state(output,copy,permanent?undefined:()=>void load(true));}}finally{if(latest(output,seq)&&output.isConnected&&A.currentPath()===path){output.setAttribute('aria-busy','false');olderAction.disabled=false;}} };void load(false);
+    };
+    void load();
   }
 
   A.registerRoute('/matches', matches);

@@ -125,7 +125,7 @@ export async function preflightLiveStart(options = {}) {
 
 /** The app's environment: the lane's url and a dist dir of its own. */
 export function appEnvironment(base = process.env) {
-  return { ...base, NEXT_SERVER_API_URL: LIVE.laneUrl, NEXT_DIST_DIR: LIVE.distDir };
+  return { ...base, NEXT_SERVER_API_URL: LIVE.laneUrl, NEXT_DIST_DIR: LIVE.distDir, PALADINSCAT_MCTS_PREVIEW: "1" };
 }
 
 /** The `next dev` arguments: loopback host and the live-mode port. */

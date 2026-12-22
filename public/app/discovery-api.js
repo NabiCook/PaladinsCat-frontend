@@ -85,5 +85,7 @@
   // Some source-owned widgets contain their own API client. One document-scoped
   // boundary keeps those requests on the same contract as DiscoveryApp.
   window.fetch = publicFetch;
-  window.DiscoveryApi = Object.freeze({ url, path, fetch: publicFetch, outageDecision, hirezOutage });
+  const mctsPreview = typeof document !== 'undefined' &&
+    document.querySelector?.('meta[name="pc-data-source"]')?.content === 'mcts-preview';
+  window.DiscoveryApi = Object.freeze({ url, path, fetch: publicFetch, outageDecision, hirezOutage, mctsPreview });
 })();
