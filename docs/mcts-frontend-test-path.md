@@ -34,11 +34,13 @@ Render path: the two pages are the shell views rendered by `public/app/discovery
 
 ## Relay lane (dev-only live data)
 
-`scripts/mcts-relay-lane.mjs` serves the same four routes from the VPS relay's single `POST /v1/call` operation
+`scripts/mcts-relay-lane.mjs` serves nine routes from the VPS relay's single `POST /v1/call` operation
 surface, so a local `next dev` reads live MCTS data through `NEXT_SERVER_API_URL` with no bespoke fetch in any React
-component. The bodies are the shipped consumers' own shapes and every projection is imported from this fixture lane's
-mappers (`mapProfileEnvelope`, `mapMctsProfileEnvelope`, `mapHistoryEnvelope`, `mapMatchEnvelope`), so the two lanes
-are drop-in interchangeable rather than merely similar.
+component. The four player and match routes carry the shipped consumers' own shapes and every projection is imported
+from this fixture lane's mappers (`mapProfileEnvelope`, `mapMctsProfileEnvelope`, `mapHistoryEnvelope`,
+`mapMatchEnvelope`), so the two lanes are drop-in interchangeable rather than merely similar. The five catalogue and
+activity routes serve the relay envelope the wrapper produced, after the lane re-checks its marks and collection
+counts, because no shipped consumer shape exists for them yet.
 
 | Env var | Default | Meaning |
 | --- | --- | --- |
@@ -73,6 +75,11 @@ interface, and the relay it reads stays on the tailnet interface — the relay i
 | `GET /players/:id/mcts-profile` | `mcts.player.profile` | the career projection: identity at the root, `champion_stats[]`, `champions[]`, `matches[]`, `mastery`, plus `unavailable:[…]` naming any section the relay cannot supply. A payload with no career section is `502 {error:"career_unavailable", reason:"career_not_supplied"}`; a refused private profile is `502 {error:"career_unavailable", reason:"source_private_profile"}` |
 | `GET /players/:id/matches` | `mcts.player.matches` | **a bare** marked history array (`[{source:"mcts", stats_eligible:false, authoritative:false, player_id, match_id, …}]`) in the archive column allowlist, sliced from one window by `limit` (default `25`, max `50`) and `offset`, with `x-mcts-coverage: window`, `x-mcts-row-count` and `x-mcts-window-count`. A window that changes under an in-progress traversal is `409 {reason:"source_changed_mid_traversal"}` instead of a silent skip |
 | `GET /matches/:id` | `mcts.match.detail` | the match projection `{matches:[{match, players[], bans[], fact:{match_id, players[]}}], dataStatus, provenance}`. A payload that cannot fill a ten-slot balanced scoreboard with map, region, queue name and bans is `502 {error:"match_unprojectable", reason:"<the missing field>"}` — never a partial or synthetic scoreboard, never a false `404` |
+| `GET /catalog/profile-classes` | `mcts.catalog.profileClasses` | the wrapper's own envelope, re-checked before it is served: `{source:"mcts", stats_eligible:false, authoritative:false, class_count, classes:[{profile_id, class_name, class_msg_id, desc_msg_id}]}`, `x-mcts-coverage: catalog`. The reply is `502 {errorCode:"RELAY_BAD_RESULT"}` when a mark is missing, `classes` is not an array, `class_count` disagrees with the row count, or a `profile_id` is absent, non-positive or repeated |
+| `GET /catalog/profile-class-voice-packs` | `mcts.catalog.voicePacks` | the same gate over `{voice_pack_count, voice_packs:[{item_id, item_type_value_id, item_subtype_value_id, quality_value_id, icon_id, name_msg_id, desc_msg_id, required_level, use_leveling_flag, obtainability_value_id}]}`, keyed by `item_id`, `x-mcts-coverage: catalog` |
+| `GET /esports/matchups` | `mcts.esports.matchups` | the same gate over `{event_count, events[…], matchup_count, matchups[…], team_count, teams}`, keyed by `esports_event_id` and `esports_matchup_id`; `teams` is empty and `team_count` is `0` by contract, `x-mcts-coverage: esports` |
+| `GET /activities/full` | `mcts.activities.full` | the same gate over `{activity_count, activities[…], goal_group_count, goal_groups[…]}`, keyed by `activity_id` and `activity_goal_group_id`, `x-mcts-coverage: activities` |
+| `GET /players/:id/activities` | `mcts.player.activities` | the same gate plus an identity check: a reply whose `player_id` is not the requested id is `502` rather than another player's goals, `x-mcts-coverage: activities`. The operation is callable but evidence-limited — the only archived transaction is an upstream failure marker, so the relay's `502 {errorCode:"RELAY_OPERATION_FAILED", error:"failure-marked reply"}` is passed through and never turned into an empty goal list |
 | `GET /auth/me` | none | `401 {error:"not authenticated"}` |
 | `GET /_mcts/provenance` | none | `{source, operation, requestId, retrievedAt, cached, coverage}` for the last read — no account ids, tokens or payload bodies |
 
@@ -84,8 +91,9 @@ Relay error mapping, with the operation named in every error body: `VALIDATION_E
 the 15 s per-call timeout → `504` carrying the underlying reason. A route id is validated before any relay call
 (`0`, a negative, a non-numeric or a padded id is a `400` naming the offending value).
 
-Reads go through a memory-only positive cache: 15 s TTL, keyed by operation + validated argument + source
-generation, one upstream read in flight at a time, identical concurrent reads coalesced, bounded entry count, and
+Reads go through a memory-only positive cache: 15 s TTL, keyed by operation + its validated argument array (empty
+for the no-argument catalogue and activity reads) + source generation, one upstream read in flight at a time,
+identical concurrent reads coalesced, bounded entry count, and
 `Cache-Control: no-store` to the browser. Errors, privacy refusals and malformed results are never cached; there is
 no prefetch, no polling, no retry and no stale-on-error, and a confirmed transport failure clears the generation.
 **There is no fixture fallback**: a broken relay half answers a 5xx instead of quietly serving captured rows.
