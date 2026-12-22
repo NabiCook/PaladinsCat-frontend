@@ -1,3 +1,4 @@
+// rust-exception: rung 4. These tests import the Node dev server into the existing node:test process.
 /**
  * Unit tests for the loopback MCTS relay lane.
  *
@@ -61,6 +62,7 @@ async function startStubRelay(handler) {
       const call = {
         method: request.method,
         path: request.url,
+        headers: request.headers,
         body: raw.length ? JSON.parse(raw) : null,
       };
       calls.push(call);
@@ -290,6 +292,42 @@ test("health never reports ok for a relay that is not answering", async () => {
   assert.equal(status, 503);
   assert.notEqual(body.status, "ok");
   assert.equal(body.source, "mcts-relay");
+});
+
+test("the optional preview API serves only public navigation reads, without browser credentials", async () => {
+  const api = await startStubRelay((call, response) => send(response, 200, { path: call.path }));
+  const relay = await startStubRelay(relayAnswering(profilePayload()));
+  const { base } = await startLane(relay.url, { previewApiUrl: api.url });
+  for (const path of ["/system/hirez-status", "/players/overview", "/matches/overview?view=activity-v3",
+    "/stats/presence?view=activity-v4", "/search/universal?q=Player+Name&limit=36"]) {
+    const { status, body, headers } = await request(base, path, {
+      headers: { cookie: "test=1", authorization: "Bearer test", "x-api-key": "test" },
+    });
+    assert.equal(status, 200);
+    assert.deepEqual(body, { path });
+    assert.equal(headers.get("cache-control"), "no-store");
+    const sent = api.calls.at(-1);
+    assert.equal(sent.method, "GET");
+    for (const key of ["cookie", "authorization", "x-api-key"]) assert.equal(sent.headers[key], undefined);
+  }
+  assert.equal((await request(base, "/search/universal?q=name&remote=true")).status, 400);
+  assert.equal((await request(base, "/players/overview", { method: "POST" })).status, 405);
+  assert.equal((await request(base, "/operations")).status, 404);
+  assert.equal((await request(base, "/auth/me")).status, 401);
+  assert.equal((await request(base, `/players/${PLAYER_ID}?source=mcts`)).status, 200);
+  assert.deepEqual(relay.calls.map(call => call.body.operation), ["mcts.player.profile"]);
+  assert.equal(api.calls.length, 5);
+});
+
+test("the live preview preserves status and never invents an outage or sends a failed relay read to the API", async () => {
+  const healthy = { status: "ok", outage: false, activeOutages: [] };
+  const api = await startStubRelay((call, response) => send(response, 200, healthy));
+  const { base } = await startLane(await deadRelayUrl(), { previewApiUrl: api.url });
+  assert.deepEqual((await request(base, "/system/hirez-status")).body, healthy);
+  assert.equal((await request(base, `/players/${PLAYER_ID}`)).status, 504);
+  assert.equal(api.calls.length, 1);
+  const down = await startLane(await deadRelayUrl(), { previewApiUrl: await deadRelayUrl() });
+  assert.equal((await request(down.base, "/system/hirez-status")).status, 502);
 });
 
 test("the career route serves the fixture lane's career projection", async () => {

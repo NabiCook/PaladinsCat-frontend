@@ -1,3 +1,4 @@
+// rust-exception: rung 4. The existing Next dev launcher imports these JavaScript projections in Node.
 /**
  * Loopback-only MCTS relay lane for the PaladinsCat frontend.
  *
@@ -121,6 +122,35 @@ const PUBLIC_PROFILE_ROUTE = /^\/players\/([^/]+)$/;
  * refs: scripts/mcts-relay-lane.mjs MATCH_ROUTE / routeId; `/matches/overview`
  */
 const MATCH_ROUTE = /^\/matches\/(\d+)$/;
+
+// Only the public reads needed to reach a player from the dashboard. Never
+// forward a remote search/refresh, a session or an unsuccessful MCTS request.
+const PREVIEW_READS = new Map([
+  ["/system/hirez-status", []],
+  ["/stats/presence", ["view"]],
+  ["/matches/overview", ["view"]],
+  ["/players/overview", []],
+  ["/search/universal", ["q", "limit"]],
+]);
+
+async function previewRead(response, runtime, url) {
+  const allowed = PREVIEW_READS.get(url.pathname);
+  if ([...url.searchParams.keys()].some(key => !allowed.includes(key))) {
+    return sendJson(response, 400, { error: "unsupported preview query" });
+  }
+  try {
+    const upstream = await fetch(runtime.previewApiUrl + url.pathname + url.search, {
+      headers: { accept: "application/json" },
+      redirect: "error",
+      signal: AbortSignal.timeout(Math.min(runtime.timeoutMs, 5000)),
+    });
+    const body = await readJson(upstream);
+    if (body !== null) return sendJson(response, upstream.status, body);
+  } catch {
+    // Never substitute relay readiness for the API's actual outage status.
+  }
+  sendJson(response, 502, { error: "preview API unavailable" });
+}
 
 /** A refused request, already resolved to the status and body to serve. */
 class RelayFailure extends Error {
@@ -798,6 +828,7 @@ function createLaneRuntime(options) {
 
   return {
     relayUrl,
+    previewApiUrl: options.previewApiUrl,
     timeoutMs,
     read,
     /** The last upstream read's safe diagnostics; no id, token or payload body. */
@@ -867,6 +898,9 @@ async function handleRequest(request, response, runtime) {
   if (request.method !== "GET") {
     sendJson(response, 405, { error: "method not allowed" });
     return;
+  }
+  if (runtime.previewApiUrl && PREVIEW_READS.has(pathname)) {
+    return previewRead(response, runtime, url);
   }
   if (pathname === "/health") {
     const answer = await healthAnswer(runtime.relayUrl, runtime.timeoutMs);
@@ -985,11 +1019,12 @@ async function handleRequest(request, response, runtime) {
  * Contract: `relayUrl` defaults to `MCTS_RELAY_URL` (then the VPS default) and
  * is validated at construction; `timeoutMs`, `cacheTtlMs` and `now` exist so the
  * timeout, TTL and clock paths can be asserted without a 15 s wait.
- * I/O types: `options?: {relayUrl?, timeoutMs?, cacheTtlMs?, now?} -> http.Server`
+ * I/O types: `options?: {relayUrl?, previewApiUrl?, timeoutMs?, cacheTtlMs?, now?} -> http.Server`
  */
 export function createMctsRelayLaneServer(options = {}) {
   const runtime = createLaneRuntime({
     relayUrl: resolveRelayUrl(options.relayUrl ?? process.env.MCTS_RELAY_URL ?? DEFAULT_RELAY_URL),
+    previewApiUrl: options.previewApiUrl ? resolveRelayUrl(options.previewApiUrl) : null,
     timeoutMs: options.timeoutMs ?? RELAY_TIMEOUT_MS,
     cacheTtlMs: options.cacheTtlMs ?? CACHE_TTL_MS,
     now: options.now ?? Date.now,
@@ -1027,7 +1062,7 @@ if (invokedDirectly) {
     console.error(`mcts relay lane: PORT is not a valid port: ${JSON.stringify(process.env.PORT)}`);
     process.exit(1);
   }
-  const server = createMctsRelayLaneServer({ relayUrl });
+  const server = createMctsRelayLaneServer({ relayUrl, previewApiUrl: process.env.MCTS_PREVIEW_API_URL });
   server.listen(port, LOOPBACK, () => {
     console.log(`MCTS relay lane (relay ${relayUrl}) listening on http://${LOOPBACK}:${port}`);
   });

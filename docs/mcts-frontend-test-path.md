@@ -43,6 +43,7 @@ are drop-in interchangeable rather than merely similar.
 | Env var | Default | Meaning |
 | --- | --- | --- |
 | `MCTS_RELAY_URL` | `http://100.121.67.9:3015` | Relay base URL; an unparseable value stops the lane at start |
+| `MCTS_PREVIEW_API_URL` | unset | Optional private PaladinsCat backend API base URL from the runtime topology. Set in the launcher environment before starting the lane. |
 | `PORT` | `3311` | Loopback port the lane binds |
 
 ```
@@ -55,6 +56,11 @@ app port `3110` and the fixture lane's port `3310` are free, reuses an occupied 
 as this lane, and waits for that readiness answer before spawning `next dev` with
 `NEXT_SERVER_API_URL=http://127.0.0.1:3311` and `NEXT_DIST_DIR=.next-mcts-live`. The fixture lane on `3310` is never
 started or selected in live mode.
+
+With `MCTS_PREVIEW_API_URL` set, the dashboard can read `/system/hirez-status`, `/stats/presence`,
+`/matches/overview`, `/players/overview` and local-index search at `/search/universal`. Only GETs are forwarded,
+with no browser credentials. Status comes from the backend. Profile, history, career and match detail still use
+the live relay regardless of that status. A failed relay read never falls through to the backend.
 
 The lane binds `127.0.0.1` only and logs the resolved relay URL and port on start. It is **dev-only and
 unauthenticated on loopback**: it adds no authentication of its own, so it must never be bound to a non-loopback
