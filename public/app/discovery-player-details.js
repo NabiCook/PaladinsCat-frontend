@@ -440,6 +440,9 @@
       }
     }
     if(!active(ctx))return;
+    // Several relay versions zero-fill entire accolade columns. Keep real
+    // zeroes only for counters that have evidence in the same career response.
+    const observedCounters=relay?extraCounters.filter(([key])=>career.some(row=>counter(row[key])>0)):[];
     const trendHost=n('div');
     trendsControl({...ctx,body:trendHost},id,true);
     const trend=trendHost.querySelector('details');
@@ -545,7 +548,24 @@
       const overall=panel(tr('generated.players.overall','Class totals'));table(overall,[tr('generated.champions.class.41ff354','Role'),tr('generated.players.totalXp','XP'),tr('generated.players.totalMatches','Matches'),tr('common.playerChampions.winsLosses','Wins / losses'),tr('common.metrics.winRate','Win rate'),tr('common.playerChampions.kdaShort','K / D / A'),tr('common.metrics.kda','KDA'),tr('generated.app.stats.page.gold','Gold'),tr('generated.players.playtime','Playtime'),tr('generated.players.lastObserved','Last observed')],classTotals);
       for(const row of entries){const details=n('details','players-section');details.append(n('summary','players-inline-link',row.champion_name+' · '+tr('generated.matches.details','Details')));let loaded=false;details.addEventListener('toggle',()=>{if(!details.open||loaded)return;loaded=true;const values=row.cumulative_metrics||{},globals=row.global_metrics||{},ownGrid=n('div','players-champion-metric-grid'),relativeGrid=n('div','players-champion-metric-grid');relativeGrid.title=tr('generated.stats.vsGlobal','vs global');
         if(relay){
-          for(const [key,label,fallback] of extraCounters){
+          const members=filtered.filter(item=>item.champion_id===row.champion_id&&(!byQueue||item.queue_id===row.queue_id));
+          for(const queue of previewGroups(members,'queue_id')){
+            const grid=n('div','players-champion-metric-grid');
+            const cells=[
+              [queueLabel,privateQueueName(queue)],
+              [tr('common.playerChampions.winsLosses','Wins / losses'),fmt(queue.wins)+' / '+fmt(queue.losses)],
+              [tr('common.metrics.winRate','Win rate'),rate(queue.winRate)],
+              [tr('common.playerChampions.kdaShort','K / D / A'),[queue.kills,queue.deaths,queue.assists].map(fmt).join(' / ')],
+              [tr('common.metrics.kda','KDA'),queue.kda?.toFixed(2)??'—']
+            ];
+            for(const [label,value] of cells){
+              const cell=n('span');
+              cell.append(n('strong','',label+' '),document.createTextNode(value));
+              grid.append(cell);
+            }
+            details.append(grid);
+          }
+          for(const [key,label,fallback] of observedCounters){
             const count=row.total(key);
             if(count==null)continue;
             const cell=n('span');
@@ -553,7 +573,6 @@
             ownGrid.append(cell);
           }
           if(ownGrid.children.length)details.append(ownGrid);
-          else details.append(paragraph(tr('discovery.players.noObservations','No observations match this selection.')));
           return;
         }
         for(const [key,fallback] of [['dpm','avg_dpm'],['wpm','avg_wpm'],['apm','avg_apm'],['hpm','avg_hpm'],['shpm','avg_shpm'],['spm','avg_spm'],['gpm','avg_gpm'],['egpm','avg_egpm'],['kpm'],['deaths_per_minute']]){const own=num(values[key]??row[fallback]),global=num(globals[key]),label=tr(key==='deaths_per_minute'?'common.metrics.deathsPerMinute':'common.metrics.'+key,key.toUpperCase()),ownCell=n('span'),relCell=n('span');ownCell.append(n('strong','',label+' '),document.createTextNode(fmt(own)));relCell.append(n('strong','',label+' '),document.createTextNode(own!=null&&global!=null&&global>0?fmt((own-global)/global*100)+'%':'—'));ownGrid.append(ownCell);relativeGrid.append(relCell);}details.append(ownGrid,relativeGrid);});detailsList.push(details);}
