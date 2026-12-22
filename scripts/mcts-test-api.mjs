@@ -266,7 +266,7 @@ const MCTS_IDENTITY_FIELDS = Object.freeze([
  * `player_id`, which is the route's own subject.
  * refs: migrations: 302_mcts_match_history.sql (mcts_player_champion_stats)
  */
-const MCTS_CAREER_ROW_FIELDS = Object.freeze([
+export const MCTS_CAREER_ROW_FIELDS = Object.freeze([
   "queue_id",
   "champion_id",
   "champion_resolved_id",
@@ -648,7 +648,7 @@ function factItems(row) {
  * refs: scoreboard_contract.rs:90,114-130
  * I/O types: `player: { player_id }, row: object -> { player_id, talents, cards, items }`.
  */
-function factPlayerFor(player, row) {
+export function factPlayerFor(player, row) {
   const championId = positiveInteger(row.champion_id);
   const talent = factTalent(row, championId);
   return {

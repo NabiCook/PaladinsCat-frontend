@@ -13,11 +13,11 @@
  *   an explicit `career_unavailable` answer,
  * - `GET /players/:id/matches` -> a BARE marked history array in the column
  *   allowlist `public/app/discovery-archive.js:42-109` enforces,
- * - `GET /matches/:id` -> the fixture lane's match projection, or
+ * - `GET /matches/:id` -> the validated full scoreboard and fact mirror, or
  *   `match_unprojectable` when the payload cannot fill a 10-slot scoreboard.
  *
- * Every projection is imported from `scripts/mcts-test-api.mjs`; this lane adds
- * no second mapping. There is no fixture fallback here: a relay that is down,
+ * Shared reference joins feed the live projections in mcts-live-data.mjs.
+ * There is no fixture fallback here: a relay that is down,
  * slow or refusing a read answers a 5xx naming the operation, because
  * substituting captured data would make a broken relay indistinguishable from a
  * working one.
@@ -45,7 +45,7 @@ import {
   mapProfileEnvelope,
   matchEnvelopeFromPayload,
 } from "./mcts-test-api.mjs";
-import { checkMarkers, normalizeCareer, normalizeDetail, normalizeLoadouts, utc, integer } from "./mcts-live-data.mjs";
+import { checkMarkers, normalizeCareer, normalizeDetail, normalizeLoadouts, utc, integer, restricted } from "./mcts-live-data.mjs";
 import { aggregateCapture, tempestCapture } from "./mcts-captures.mjs";
 import { historyStore } from "./mcts-history-store.mjs";
 
@@ -358,6 +358,10 @@ async function callRelay(relayUrl, operation, args, timeoutMs) {
   }
 
   const envelope = await readJson(response);
+  if (envelope?.ok === true && ((envelope.operation != null && envelope.operation !== operation) ||
+      (envelope.requestId != null && envelope.requestId !== requestId))) {
+    throw refusal(502, operation, { error: "Mismatched relay response", errorCode: "RELAY_BAD_RESULT" });
+  }
   if (!response.ok || envelope?.ok !== true) {
     const errorCode = typeof envelope?.errorCode === "string" ? envelope.errorCode : null;
     const failure = refusal((errorCode && STATUS_BY_ERROR_CODE[errorCode]) || 502, operation, {
@@ -589,7 +593,7 @@ function projectPublicProfile(result, playerId) {
   try {
     checkMarkers(result);
     checkMarkers(result.player);
-    if (result.player.private || result.player.private_profile || result.player.privacy_flag || result.private ||
+    if (restricted(result) || restricted(result.player) ||
         (result.player.player_id != null && Number(result.player.player_id) !== playerId)) {
       return { failure: malformed("Unexpected private or mismatched profile") };
     }
@@ -600,7 +604,9 @@ function projectPublicProfile(result, playerId) {
     const player = { ...projected.player };
     const avatar = result?.player?.avatar;
     if (!player.name.trim()) throw new Error("Blank player name");
-    if (typeof avatar === "string" && avatar.trim()) player.avatar = avatar.trim();
+    if (typeof avatar === "string" && /^(?:https:\/\/hirez-api\.onrender\.com\/paladins\/avatar\/)?[1-9]\d{0,9}$/.test(avatar.trim())) {
+      player.avatar = avatar.trim();
+    } else if (typeof avatar !== "number") delete player.avatar_id;
     if (player.avatar_id == null && Number.isSafeInteger(result.player.avatar_id) && result.player.avatar_id > 0) {
       player.avatar_id = result.player.avatar_id;
     }
@@ -712,8 +718,7 @@ function scoreboardGap(envelope, matchId) {
 }
 
 /**
- * Project one match detail through the fixture lane's existing match projection
- * into the shell envelope, failing closed on anything the scoreboard needs.
+ * Project a single MCTS detail into the SPA's full fact mirror.
  * refs: public/app/discovery-match-features.js:46-71 (`raw.matches[0]`)
  * I/O types: `result: unknown, matchId: number -> {body} | {failure}`
  */
@@ -807,6 +812,9 @@ function createLaneRuntime(options) {
   const cache = new Map();
   const inFlight = new Map();
   const windows = new Map();
+  // Only public scoreboard counters for the player whose link was opened.
+  // Never fan out one history window into dozens of detail requests.
+  const metrics = new Map();
   let generation = 0;
   let chain = Promise.resolve();
   let lastCall = null;
@@ -861,15 +869,26 @@ function createLaneRuntime(options) {
       } catch (error) {
         if (error.privacyRefused || error.publicMiss) {
           if (operation.startsWith("mcts.player.")) history?.purge(args[0]);
+          metrics.clear();
           cache.clear();
           windows.clear();
         }
         if (error instanceof RelayFailure && error.transportFailure) {
+          metrics.clear();
           generation += 1;
           cache.clear();
           windows.clear();
         }
         throw error;
+      }
+      if (operation.startsWith("mcts.player.") && [answer.result, answer.result?.player, answer.result?.career].some(restricted)) {
+        history?.purge(args[0]);
+        metrics.clear();
+        cache.clear();
+        windows.clear();
+        const denied = refusal(403, operation, { error: "Private player", reason: "source_private_profile" });
+        denied.privacyRefused = true;
+        throw denied;
       }
       const failure = validate ? validate(answer.result) : null;
       if (failure) throw refusal(failure.status, operation, failure.body);
@@ -926,6 +945,7 @@ function createLaneRuntime(options) {
     previewApiUrl: options.previewApiUrl,
     history,
     observed,
+    metrics,
     matchFile: options.matchFile,
     careerFile: options.careerFile,
     timeoutMs,
@@ -1210,7 +1230,22 @@ async function handleRequest(request, response, runtime) {
     try {
       const result = await runtime.read(OPERATION.matchDetail, [id], "detail",
         (value) => projectMatch(value, id).failure ?? null);
-      sendJson(response, 200, projectMatch(result, id).body);
+      const { body } = projectMatch(result, id);
+      const playerId = url.searchParams.get("player");
+      const { match, players } = body.matches[0];
+      const player = players.find(p => p.player_id > 0 && String(p.player_id) === playerId);
+      if (player && !player.private_slot) {
+        const key = playerId + "/" + id;
+        runtime.metrics.delete(key);
+        if (runtime.metrics.size >= CACHE_MAX_ENTRIES) runtime.metrics.delete(runtime.metrics.keys().next().value);
+        runtime.metrics.set(key, {
+          ...DATA_STATUS, player_id: player.player_id, match_id: id, queue_id: match.queue_id,
+          champion_id: player.champion_id, task_force: player.task_force, duration_seconds: match.duration_seconds,
+          time_in_match: player.time_in_match, damage: player.damage_done_physical, healing: player.healing,
+          credits: player.gold_earned, shielding: player.damage_mitigated, objective: player.objective_assists,
+        });
+      }
+      sendJson(response, 200, body);
     } catch (error) {
       const player = url.searchParams.get("player");
       if (runtime.history && ROUTE_ID.test(player) && error.status === 502 && !error.privacyRefused) {
@@ -1255,7 +1290,8 @@ async function handleRequest(request, response, runtime) {
       }
       throw error;
     }
-    sendJson(response, 200, { ...projectPublicProfile(result, id).body, observed_at: runtime.observed.get(result) });
+    sendJson(response, 200, { ...projectPublicProfile(result, id).body, observed_at: runtime.observed.get(result),
+      match_metrics: [...runtime.metrics.values()].filter(row => row.player_id === id) });
     return;
   }
 
