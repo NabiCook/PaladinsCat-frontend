@@ -63,13 +63,15 @@
       dataHash:detail.dataHash ?? raw.dataHash,
     });
     if (!mctsPreview(prepared)) return prepared;
-    // Keep derived values out of the provider fact. An explicit zero for time
-    // played is different from an absent time, and cannot be a denominator.
+    // Use the scoreboard's match clock for all rates. Keep the provider fact intact.
     const players = prepared.players.map(player => {
-      const seconds = player.time_in_match ?? prepared.match.duration_seconds;
+      const seconds = prepared.match.duration_seconds;
       const perMinute = value => seconds > 0 && value != null ? value * 60 / seconds : null;
       return {
         ...player,
+        kda: [player.kills, player.deaths, player.assists].every(Number.isSafeInteger) && player.deaths > 0
+          ? (player.kills + player.assists / 2) / player.deaths : null,
+        gold_per_minute: player.gold_per_minute ?? perMinute(player.gold_earned),
         damage_per_minute: player.damage_per_minute ?? perMinute(player.damage_done_physical),
         mitigation_per_minute: player.mitigation_per_minute ?? perMinute(player.damage_mitigated),
         healing_per_minute: player.healing_per_minute ?? perMinute(player.healing),

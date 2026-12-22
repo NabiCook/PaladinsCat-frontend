@@ -82,6 +82,80 @@ test("stored history keys include the public player, match and relay", () => {
   } finally { db.close(); }
 });
 
+test("live profile and history keep valid zeroes and reject mixed, private or malformed values", async t => {
+  const { get, answers } = await setup(t);
+  const path = "/players/" + id;
+  answers["mcts.player.profile"] = { player: { ...identity.player, name: " public ", level: 0, portal_id: 12 } };
+  const profile = (await get(path)).body.player;
+  assert.deepEqual(profile, { id, name: "public", level: 0, avatar: "25021", avatar_id: 25021 });
+  answers["mcts.player.matches"] = [{ ...row, kills: 0, assists: undefined, kda: 123, healing: 0 }];
+  const history = (await get(path + "/matches")).body;
+  archive.mctsHistory(history, id);
+  assert.equal(history[0].champion_name, "Cassie");
+  assert.equal(history[0].kda, undefined);
+  assert.deepEqual([history[0].kills, history[0].assists, history[0].healing], [0, null, 0]);
+  for (const bad of [[{ ...row, task_force: 3 }], [{ ...row, private_profile: true }],
+    { source: "hirez", rows: [row] }]) {
+    answers["mcts.player.matches"] = bad;
+    assert.equal((await get(path + "/matches")).status, 502);
+  }
+  answers["mcts.player.profile"] = { player: { ...identity.player, level: false } };
+  assert.equal((await get(path)).status, 502);
+  answers["mcts.player.profile"] = { ...identity, player_id: id + 1 };
+  assert.equal((await get(path)).status, 502);
+});
+
+test("career uses queue-specific raw counters, ignores relay K/D and preserves unknowns", async t => {
+  const { get, answers } = await setup(t);
+  const path = "/players/" + id + "/mcts-profile";
+  const entry = { champion_id: 2092, queue_id: 424, kills: 22, deaths: 14, assists: 17, wins: 4, losses: 1,
+    kda: 1.57, games: 1000, win_rate: 0.4 };
+  const stats = [entry, { ...entry, queue_id: 486, deaths: 0, wins: 0 }, { ...entry, queue_id: 469,
+    assists: undefined, losses: null, kills_double: 0 }];
+  answers["mcts.player.champions"] = {
+    player_id: id, row_count: 3, champions: stats, queues: [{ queue_id: 424, queue_type_value_id: 2 }],
+    career: { player_id: id, champion_stats: stats, champions: [{ champion_id: 2092 }],
+      matches: [{ match_id: mid, queue_id: 424, entry_datetime_utc: row.entry_datetime }],
+      mastery: { available: false, rows: [{ private_player_id: 1000 }] } },
+  };
+  const { status, body } = await get(path);
+  assert.equal(status, 200);
+  const [casual, ranked, missing] = body.champion_stats;
+  assert.deepEqual([casual.games, casual.kda, casual.win_rate], [5, 2.18, undefined]);
+  assert.deepEqual([ranked.games, ranked.kda, ranked.deaths], [1, null, 0]);
+  assert.deepEqual([missing.games, missing.kda, missing.assists, missing.kills_double], [null, null, null, 0]);
+  assert.equal(body.queues[0].queue_type_value_id, 2);
+  assert.equal(body.matches[0].entry_datetime, row.entry_datetime);
+  assert.deepEqual(body.mastery, { status: "absent" });
+  entry.player_id = id + 1;
+  assert.equal((await get(path)).status, 502);
+  delete entry.player_id;
+  entry.private_profile = true;
+  assert.equal((await get(path)).status, 502);
+});
+
+test("detail rates use the match duration, and deathless KDA and missing rates stay null", async t => {
+  const { get, answers } = await setup(t);
+  const payload = answers["mcts.match.detail"];
+  const path = "/matches/" + mid + "?source=mcts&player=" + id;
+  Object.assign(payload.players[0], { deaths: 0, kda: 30.5, healing_self: 599, gold_earned: 1198,
+    time_in_match: 599, damage_per_minute: 9999, gold_per_minute: 9999, mitigation_per_minute: 9999 });
+  delete payload.players[1].assists;
+  payload.players[2].kills = payload.players[2].assists = 0;
+  const { body } = await get(path);
+  archive.mctsMatchDetail(body, mid);
+  const [first, second, third] = body.matches[0].players;
+  assert.deepEqual([first.kda, first.deaths, second.kda, second.assists, third.kda], [null, 0, null, null, 0]);
+  assert.deepEqual([first.damage_per_minute, first.gold_per_minute, first.healing_per_minute,
+    first.self_healing_per_minute, first.mitigation_per_minute], [2269.83, 60, 0, 30, null]);
+  const metrics = (await get("/players/" + id)).body.match_metrics[0];
+  assert.deepEqual([metrics.healing, metrics.healing_self, metrics.duration_seconds], [0, 599, 1198]);
+  payload.match.duration_seconds = 0;
+  assert.equal((await get(path)).body.matches[0].players[0].damage_per_minute, null);
+  payload.players[0].privacy_flag = 1;
+  assert.equal((await get(path)).status, 502);
+});
+
 test("an unavailable scoreboard exposes only its verified owner's summary", async t => {
   const { get, answers } = await setup(t);
   answers["mcts.match.detail"] = null;
@@ -133,6 +207,9 @@ test("a loadout uses the card catalogue without admitting inventory, levels or o
   assert.equal(body.loadouts[0].champion_name, "Androxus");
   assert.equal(body.loadouts[0].cards[0].level, null);
   assert.throws(() => normalizeLoadouts(response, id + 1));
+  response.loadouts[0].cards[0].player_id = id + 1;
+  assert.throws(() => normalizeLoadouts(response, id));
+  delete response.loadouts[0].cards[0].player_id;
   response.loadouts[0].champion_id = 2056;
   assert.throws(() => normalizeLoadouts(response, id));
 });
@@ -164,6 +241,10 @@ test("public raw career control matches the independent queue and event totals",
     rows.filter(row => row.queue_id === queue).reduce((sum, row) => sum + row[key], 0));
   assert.deepEqual(totals(486), [118,72,46,1569,611,1525]);
   assert.deepEqual(totals(424), [42,30,12,710,189,502]);
+  const stat = (queue, name) => rows.find(row => row.queue_id === queue && row.champion_name === name);
+  assert.equal(stat(486, "Skye").kda, 2.95);
+  assert.equal(stat(424, "Skye").kda, 5.43);
+  assert.equal(stat(424, "Ying").kda, null);
   assert.equal((await get(path)).status, 502);
 });
 

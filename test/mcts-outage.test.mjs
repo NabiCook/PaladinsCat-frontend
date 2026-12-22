@@ -81,14 +81,19 @@ class FakeElement extends Node {
   setAttribute(key, value) { this.attrs.set(key, String(value)); }
   getAttribute(key) { return this.attrs.has(key) ? this.attrs.get(key) : null; }
   removeAttribute(key) { this.attrs.delete(key); }
-  append(...nodes) { for (const node of nodes) { if (node == null) continue; if (node instanceof FakeElement) node.isConnected = true; this.children.push(node); } }
+  append(...nodes) { for (const node of nodes) { if (node == null) continue; if (node instanceof FakeElement) { node.isConnected = true; node.parentElement = this; } this.children.push(node); } }
   appendChild(node) { this.append(node); return node; }
   prepend(...nodes) { const kept = nodes.filter(node => node != null); for (const node of kept) { if (node instanceof FakeElement) node.isConnected = true; } this.children.unshift(...kept); }
   replaceChildren(...nodes) { this.children = []; this._text = ''; this.append(...nodes); }
   insertBefore(node, ref) { const index = this.children.indexOf(ref); this.children.splice(index < 0 ? 0 : index, 0, node); }
   before(...nodes) { const parent = this._parent(); if (parent) parent.append(...nodes); }
   after(...nodes) { const parent = this._parent(); if (parent) { const index = parent.children.indexOf(this) + 1; parent.children.splice(index, 0, ...nodes); } }
-  _parent() { return null; }
+  _parent() { return this.parentElement; }
+  get childNodes() { return this.children; }
+  replaceWith(node) {
+    const parent = this._parent();
+    if (parent) { node.parentElement = parent; parent.children.splice(parent.children.indexOf(this), 1, node); }
+  }
   remove() { this.isConnected = false; }
   querySelector(selector) { return queryOne(this, selector); }
   querySelectorAll(selector) { return queryAll(this, selector); }
@@ -128,6 +133,7 @@ function makeDoc() {
   const doc = {
     title: '',
     readyState: 'complete',
+    createDocumentFragment: () => new FakeElement('fragment'),
     createElement: tag => new FakeElement(tag),
     createElementNS: (ns, tag) => new FakeElement(tag),
     createTextNode: text => ({ textContent: String(text) }),
@@ -906,6 +912,8 @@ function previewSpa(data = {}) {
   const spa = loadSpa();
   const { app, sandbox, ctl } = spa;
   sandbox.DiscoveryApi = { ...sandbox.DiscoveryApi, mctsPreview: true };
+  // Use a fixed UTC window for the calendar-day trend controls.
+  sandbox.Date = class extends Date { static now() { return Date.parse('2026-12-13T12:00:00Z'); } };
   ctl.fetch = async target => {
     const resource = new URL(String(target), ORIGIN).pathname;
     if (/^\/(data|app)\/[\w-]+\.json$/.test(resource)) return statusResponse(JSON.parse(readRoot('public' + resource)));
@@ -926,28 +934,58 @@ const previewRows = [
   historyEntry(MID, { queue_id: 424, champion_id: 2479, champion_name: null, kills: 8, deaths: 2, assists: 4, duration_seconds: 794 }),
 ];
 
-test('local MCTS overview reconciles window totals, chronological chart, exact queue and public match links without extra API reads', async () => {
+const previewCareer = previewBase + '/mcts-profile';
+const previewMatches = previewBase + '/matches?limit=25&offset=0';
+const valuesOf = (host, selector = 'dd') => queryAll(host, selector).map(cell => cell.textContent);
+
+test('MCTS reuses the account, ranked and trend components, with exact queue totals and no API reads', async () => {
   const { app, ctl } = previewSpa({ [previewHistory]: previewRows });
   app.navigate(previewBase);
   await settle(8);
   const page = app.page('player-' + PID + '-overview');
   assert.equal(queryOne(page, 'h1').textContent, 'NabiCookTV');
-  assert.match(page.textContent, /Khan/);
-  assert.match(page.textContent, /Frontline/);
-  assert.match(page.textContent, /Custom TDM — Throne/);
-  assert.deepEqual(queryAll(page, 'dd').map(cell => cell.textContent), ['2', '1 / 1', '50%', '9 / 28 / 4', '0.39', '0:23:40']);
-  const points = queryAll(queryOne(page, 'svg'), 'a');
-  assert.equal(points.length, 6);
-  assert.equal(points[0].getAttribute('href'), '/matches/1283641599?player=' + PID);
-  assert.equal(points[1].getAttribute('href'), '/matches/' + MID + '?player=' + PID);
-  assert.equal(queryAll(page, '.players-profile-mobile-match')[0].href, '/matches/' + MID + '?player=' + PID);
-  previewChange(page, 1, '424');
-  assert.match(app.currentPath(), /queue=424/);
-  assert.deepEqual(queryAll(page, 'dd').map(cell => cell.textContent), ['1', '1 / 0', '100%', '8 / 2 / 4', '5.00', '0:13:14']);
-  assert.equal(queryAll(page, 'circle').length, 3);
-  assert.doesNotMatch(queryOne(page, '.players-profile-recent').textContent, /Androxus/);
+  for (const cls of ['hero', 'toolbar', 'tabs', 'grid', 'left', 'right', 'account', 'ranked', 'trends-pro']) {
+    assert.ok(queryOne(page, '.players-profile-' + cls), cls);
+  }
+  assert.equal(queryAll(page, '.players-profile-tabs')[0].children.length, 6);
+  const card = queryOne(page, '.players-profile-account');
+  assert.match(card.textContent, /Lv 228/);
+  assert.match(card.textContent, /Recent matches/);
+  assert.deepEqual(valuesOf(card), ['9', '28', '4', '0.39', '2', '0h 23m', '2', '0', '1', '1', '50%']);
+  assert.deepEqual(valuesOf(queryOne(page, '.players-ranked-record')), ['—', '—', '—']);
+  assert.equal(queryAll(page, '.players-metrics').length, 0);
+  assert.ok(valuesOf(page, 'option').includes('Custom TDM — Throne'));
+  const trend = queryOne(page, '.players-profile-trends');
+  previewChange(trend, 0, 'kda');
+  assert.deepEqual(valuesOf(trend, 'td'), ['5', '1']);
+  previewChange(trend, 1, '480');
+  assert.deepEqual(valuesOf(trend, 'td'), [String(1/26), '1']);
+  assert.equal(queryAll(trend, 'circle').length, 1);
   assert.equal(ctl.statusCalls, 0);
-  assert.deepEqual(app.requests.map(request => request.input), [previewBase, previewHistory]);
+  assert.deepEqual(app.requests.map(request => request.input), [previewBase, previewHistory, previewCareer]);
+});
+
+test('pooled KDA includes deathless contributions, ignores dodges and never divides by an invented death', async () => {
+  const history = [
+    historyEntry(1, { kills: 5, deaths: 0, assists: 8 }),
+    historyEntry(2, { kills: 3, deaths: 3, assists: 2, win_status: null }),
+    historyEntry(3, { dodged: true, kills: 888, deaths: 1 }),
+  ];
+  const { app } = previewSpa({ [previewHistory]: history, [previewMatches]: history });
+  app.navigate(previewBase);
+  await settle(8);
+  const page = app.page('player-' + PID + '-overview');
+  const card = queryOne(page, '.players-profile-account');
+  assert.deepEqual(valuesOf(card).slice(0, 4), ['8', '3', '10', '4.33']);
+  assert.deepEqual(valuesOf(card).slice(-5), ['2', '1', '1', '0', '100%']);
+  const trend = queryOne(page, '.players-profile-trends');
+  previewChange(trend, 0, 'kda');
+  assert.deepEqual(valuesOf(trend, 'td'), [String(13/3), '2']);
+  app.navigate(previewBase + '/matches');
+  await settle(8);
+  const matches = app.page('player-' + PID + '-matches');
+  const deathless = queryAll(matches, '.players-profile-mobile-match').find(node => node.href === '/matches/1?player=' + PID);
+  assert.match(deathless.textContent, /5 \/ 0 \/ 8— KDA/);
 });
 
 test('only a transient identity refusal is retried once and the returned identity must still match', async () => {
@@ -974,21 +1012,20 @@ test('only a transient identity refusal is retried once and the returned identit
   }
 });
 
-test('overview career expands independently even with empty history', async () => {
+test('overview uses career and ranked queue 486 independently of recent coverage', async () => {
   const career = { player_id: Number(PID), champion_stats: [
     { champion_id: 2479, queue_id: 424, wins: 8, losses: 1, kills: 40, deaths: 30, assists: 60 },
     { champion_id: 2479, queue_id: 486, wins: 0, losses: 1, kills: 0, deaths: 10, assists: 20 },
   ] };
-  const { app } = previewSpa({ [previewHistory]: [], [previewBase + '/mcts-profile']: career });
+  const { app } = previewSpa({ [previewHistory]: [], [previewCareer]: career });
   app.navigate(previewBase);
   await settle(8);
   const page = app.page('player-' + PID + '-overview');
-  const fold = queryOne(page, 'details');
-  fold.open = true;
-  fold.dispatchEvent({ type: 'toggle' });
-  await settle(6);
-  assert.deepEqual(queryAll(fold, 'dd').map(cell => cell.textContent), ['10','8 / 2','80%','40 / 40 / 80','2.00']);
-  assert.match(page.textContent, /No matches recorded yet/);
+  const card = queryOne(page, '.players-profile-account');
+  assert.match(card.textContent, /Career/);
+  assert.deepEqual(valuesOf(card), ['40','40','80','2.00','1','—','10','—','8','2','80%']);
+  assert.deepEqual(valuesOf(queryOne(page, '.players-profile-ranked')), ['0','10','20','1.00','0','1','0%']);
+  assert.match(page.textContent, /No trend data available/);
 });
 
 test('detail metrics require matching owner, match, team, champion, queue and duration and show coverage', async () => {
@@ -1002,37 +1039,40 @@ test('detail metrics require matching owner, match, team, champion, queue and du
   await settle(8);
   const page = app.page('player-' + PID + '-overview');
   assert.ok(!queryAll(page, 'option').some(item => item.value === 'shielding'));
-  previewChange(page, 2, 'dpm');
-  assert.match(page.textContent, /DPM · 1\/2/);
-  assert.equal(queryAll(page, 'circle').length, 1);
-  previewChange(page, 2, 'hpm');
-  assert.match(page.textContent, /HPM · 1\/2/);
+  const trend = queryOne(page, '.players-profile-trends');
+  previewChange(trend, 1, '480');
+  previewChange(trend, 0, 'dpm');
+  assert.deepEqual(valuesOf(trend, 'td'), [String(20000 * 60 / 626), '1']);
+  assert.equal(queryAll(trend, 'circle').length, 1);
+  previewChange(trend, 0, 'hpm');
+  assert.deepEqual(valuesOf(trend, 'td'), ['0', '1']);
 });
 
-test('direct chart and history loads exclude dodges and unknown results from rates, preserve missing stats and switch to retained data only on request', async () => {
+test('native charts and history keep real links, missing stats and explicit older paging', async () => {
   const rows = [...previewRows, historyEntry(77, { queue_id: 9898, dodged: true, duration_seconds: null, assists: null }), historyEntry(78, { win_status: null })];
-  const { app } = previewSpa({ [previewHistory]: rows, ['/archive' + previewHistory]: [historyEntry(70, { queue_id: 480 })] });
-  app.navigate('/stats/player/' + PID + '/charts?metric=winRate');
+  const { app } = previewSpa({ [previewHistory]: rows, [previewMatches]: rows, ['/archive' + previewMatches]: [historyEntry(70, { queue_id: 480 })] });
+  app.navigate('/stats/player/' + PID + '/charts');
   await settle(8);
   const charts = app.page('player-' + PID + '-charts');
-  assert.equal(queryAll(charts, 'circle').length, 2);
-  assert.deepEqual(queryAll(charts, 'dd').map(cell => cell.textContent).slice(0, 3), ['4', '1 / 1', '50%']);
-  assert.deepEqual(queryAll(charts, 'dd').map(cell => cell.textContent).slice(-2), ['—', '—']);
-  previewChange(charts, 2, 'duration');
+  const points = queryAll(queryOne(charts, 'svg'), 'a');
+  assert.equal(points.length, 9);
+  assert.equal(points[0].getAttribute('href'), '/matches/1283641599?player=' + PID);
+  assert.ok(points.some(node => node.getAttribute('href') === '/matches/' + MID + '?player=' + PID));
+  assert.doesNotMatch(charts.textContent, /Glicko|Damage per minute/);
+  previewChange(charts, 0, '424');
   assert.equal(queryAll(charts, 'circle').length, 3);
-  previewChange(charts, 2, 'result');
-  assert.equal(queryAll(charts, 'circle').length, 2);
   app.navigate(previewBase + '/matches');
   await settle(8);
   const history = app.page('player-' + PID + '-matches');
   assert.match(history.textContent, /Dodged/);
   assert.match(history.textContent, /Queue #9898/);
-  assert.deepEqual(app.requests.map(request => request.input), [previewBase, previewHistory, previewBase, previewHistory]);
-  queryAll(history, 'a').find(anchor => anchor.textContent === 'Load older matches').click();
+  assert.match(history.textContent, /Khan/);
+  assert.equal(queryAll(history, '.players-profile-mobile-match').length, 4);
+  assert.deepEqual(app.requests.map(request => request.input), [previewBase, previewHistory, previewBase, previewMatches]);
+  queryAll(history, 'button').find(button => button.textContent === 'Load older matches').click();
   await settle(8);
-  assert.equal(app.requests.at(-1).input, '/archive' + previewHistory);
+  assert.equal(app.requests.at(-1).input, '/archive' + previewMatches);
   assert.deepEqual(queryAll(history, '.players-profile-mobile-match').map(node => node.href), ['/matches/70?player=' + PID]);
-  assert.doesNotMatch(history.textContent, /Load older matches/);
 });
 
 test('career sorts filtered champion totals from raw counters and splits individual queues on request', async () => {
@@ -1045,42 +1085,93 @@ test('career sorts filtered champion totals from raw counters and splits individ
   app.navigate(previewBase + '/champions?sort=winRate&direction=desc');
   await settle(8);
   const page = app.page('player-' + PID + '-champions');
-  const tableRows = () => queryAll(queryOne(page, 'tbody'), 'tr').map(row => row.children.map(cell => cell.textContent));
-  assert.deepEqual(tableRows(), [
-    ['Pip', 'Support', '5', '5 / 0', '100%', '— / 0 / 12', '—'],
-    ['Khan', 'Frontline', '12', '7 / 5', String(700 / 12) + '%', '40 / 40 / 80', '2.00'],
+  const controls = () => queryAll(page, '.players-controls').find(node => queryOne(node, '.players-profile-segment'));
+  const change = (index, value) => previewChange(controls(), index, value);
+  const tableRows = () => queryAll(queryOne(page, '.players-champion-table'), 'tr')
+    .filter(row => row.children.length > 1 && queryOne(row, '.players-champion-expand'))
+    .map(row => [row.children[0]._text, ...row.children.slice(1).map(cell => cell.textContent)]);
+  assert.deepEqual(tableRows().map(row => row.slice(0, 9)), [
+    ['Pip', '—', '—', '5', '5', '0', '100%', '— / 0 / 12', '—'],
+    ['Khan', '—', '—', '12', '7', '5', String(700 / 12) + '%', '40 / 40 / 80', '2.00'],
   ]);
-  assert.match(page.textContent, /Double kills/);
+  assert.deepEqual(valuesOf(queryOne(page, '.players-champion-summary')), ['2', '17', String(1200/17) + '%']);
+  const detail = queryAll(queryOne(page, '.players-champion-table'), 'details')[1];
+  detail.open = true;
+  detail.dispatchEvent({ type: 'toggle' });
+  assert.match(page.textContent, /Double kills 4/);
   assert.doesNotMatch(page.textContent, /Private account/);
-  previewChange(page, 3, '10');
+  change(2, '10');
   assert.equal(tableRows().length, 1);
-  previewChange(page, 3, '0');
-  previewChange(page, 4, 'queue');
+  change(2, '0');
+  change(3, 'queue');
   assert.equal(tableRows().length, 3);
-  previewChange(page, 5, 'asc');
-  assert.equal(tableRows()[0][0], 'Casual Siege');
-  previewChange(page, 0, 'ranked');
-  assert.deepEqual(tableRows(), [['Ranked Siege', 'Khan', 'Frontline', '2', '0 / 2', '0%', '0 / 10 / 20', '1.00']]);
-  previewChange(page, 0, 'all');
-  previewChange(page, 1, '428');
-  assert.equal(tableRows()[0][1], 'Pip');
+  queryAll(controls(), 'button').find(node => /Descending/.test(node.textContent)).click();
+  assert.equal(tableRows()[0][1], 'Casual Siege');
+  change(0, 'ranked');
+  assert.deepEqual(tableRows().map(row => row.slice(0, 2)), [['Pip', 'Competitive GamePad'], ['Khan', 'Ranked Siege']]);
+  change(1, '486');
+  assert.deepEqual(tableRows()[0].slice(4,10), ['2','0','2','0%','0 / 10 / 20','1.00']);
+  change(0, 'all');
+  change(1, '428');
+  assert.equal(tableRows()[0][0], 'Pip');
   assert.match(app.currentPath(), /sort=queue&direction=asc.*queue=428/);
-  assert.deepEqual(app.requests.map(request => request.input), [previewBase, previewBase + '/mcts-profile']);
+  assert.deepEqual(app.requests.map(request => request.input), [previewBase, previewCareer]);
+});
+
+test('unsupported career uses a clearly scoped recent champion table, while privacy refusals clear the view', async () => {
+  const { app } = previewSpa();
+  let denied = false;
+  app.setResponder(async input => {
+    if (input === previewBase) return markedProfile();
+    if (input === previewHistory) return previewRows;
+    assert.equal(input, previewCareer);
+    throw Object.assign(new Error('Unavailable'), denied ? { status: 502, data: { reason: 'source_private_profile' } }
+      : { status: 400, data: { operation: 'mcts.player.champions', error: 'Unsupported HirezRelay operation: mcts.player.champions' } });
+  });
+  app.navigate(previewBase + '/champions?queue=424');
+  await settle(8);
+  const page = app.page('player-' + PID + '-champions');
+  assert.match(page.textContent, /Recent matches · Career · Unavailable on this relay/);
+  assert.deepEqual(valuesOf(queryOne(page, '.players-champion-summary')), ['1', '1', '100%']);
+  assert.match(queryOne(page, '.players-champion-table').textContent, /8 \/ 2 \/ 45.00/);
+  denied = true;
+  app.navigate(previewBase + '/champions');
+  await settle(8);
+  assert.doesNotMatch(page.textContent, /NabiCookTV|Khan/);
+  assert.equal(app.requests.filter(req => req.input === previewHistory).length, 1);
 });
 
 test('public preview loadouts resolve catalogue assets, skip missing levels and retain actual zeroes', async () => {
   const loadouts = { player: { id: PID }, loadouts: [{ loadout_id: 41, name: 'Sprint deck', champion_id: 2056, legendary_item_id: 16376,
     cards: [{ id: 11302, level: 4 }, { id: 70001, name: 'Unknown level', level: null, points: null }, { id: 70002, name: 'Zero', points: 0 }] }] };
-  const { app } = previewSpa({ [previewBase + '/loadouts']: loadouts });
+  const { app, sandbox, doc } = previewSpa({ [previewBase + '/loadouts']: loadouts });
+  const cards = [];
+  sandbox.DiscoveryChampionCards = { render(items, slug) {
+    assert.equal(slug, 'pip');
+    cards.push(...items);
+    const panel = doc.createElement('div'), grid = doc.createElement('div');
+    grid.className = 'champion-loadout-card-grid';
+    panel.append(grid);
+    for (const item of items) {
+      const card = doc.createElement('div'), label = doc.createElement('span');
+      card.className = 'champion-loadout-card';
+      card.dataset.cardId = String(item.id);
+      label.className = 'champion-loadout-level';
+      label.textContent = String(item.level || 1);
+      card.append(label);
+      grid.append(card);
+    }
+    return panel;
+  } };
   app.navigate(previewBase + '/loadouts/2056/41');
   await settle(8);
-  const page = app.page('player-' + PID + '-loadouts');
-  const deck = queryOne(page, '.players-loadout-deck');
+  const page = app.page('player-' + PID + '-loadout-41');
+  const deck = queryOne(page, '.players-saved-deck');
   assert.match(deck.textContent, /Sprint deck/);
   assert.match(deck.textContent, /Mega Potion/);
   assert.match(deck.textContent, /Pip/);
-  assert.match(deck.textContent, /Sprint · Lv\. 4Unknown levelZero · Lv\. 0/);
-  assert.equal(queryAll(deck, '.players-loadout-deck-icon').length, 1);
+  assert.deepEqual(cards.map(c => [c.name, c.level]), [['Sprint', 4], ['Unknown level', null], ['Zero', 0]]);
+  assert.deepEqual(valuesOf(deck, '.champion-loadout-level'), ['4', '—', '0']);
   assert.deepEqual(app.requests.map(request => request.input), [previewBase, previewBase + '/loadouts']);
 });
 
@@ -1098,7 +1189,7 @@ test('capture control requests only the chosen player career and retains its pro
   const page = app.page('player-' + PID + '-champions');
   assert.match(page.textContent, new RegExp('MCTS · Captured · ' + PID));
   assert.equal(queryOne(page, '.search-result-avatar').src, '/player-avatars/25021.png');
-  previewChange(page, 1, '424');
+  previewChange(queryAll(page, '.players-controls').find(node => queryOne(node, '.players-profile-segment')), 1, '424');
   assert.equal(app.currentPath(), previewBase + '/champions?reference=capture&queue=424');
   assert.deepEqual(app.requests.map(entry => entry.input), [previewBase, path]);
   app.navigate(previewBase + '/champions');
@@ -1119,7 +1210,7 @@ test('the local hero mounts ahead of a slow section, shares pending reads, and c
   assert.equal(queryAll(page, 'table').length, 0);
   app.navigate(previewBase);
   await settle(5);
-  assert.deepEqual(app.requests.map(entry => entry.input), [previewBase, previewHistory, previewBase]);
+  assert.deepEqual(app.requests.map(entry => entry.input), [previewBase, previewHistory, previewCareer, previewBase]);
   reject(Object.assign(new Error('Access denied'), { status: 403 }));
   await settle(5);
   assert.doesNotMatch(page.textContent, /NabiCookTV/);
@@ -1132,7 +1223,7 @@ test('empty and unavailable sections preserve identity, failed revalidation drop
   await settle(8);
   const page = app.page('player-' + PID + '-overview');
   assert.match(page.textContent, /NabiCookTV/);
-  assert.match(page.textContent, /No matches recorded yet/);
+  assert.match(page.textContent, /No trend data available/);
   app.setResponder(dataResponder({ [previewBase]: markedProfile(), [previewHistory]: [historyEntry(87, { player_id: 99 })] }));
   app.navigate(previewBase);
   await settle(8);
@@ -1144,7 +1235,7 @@ test('empty and unavailable sections preserve identity, failed revalidation drop
   await settle(8);
   assert.doesNotMatch(page.textContent, /Suppressed|NabiCookTV/);
   assert.match(page.textContent, /appropriate access/);
-  assert.deepEqual(app.requests.map(request => request.input), [previewBase, previewHistory, previewBase, previewHistory, previewBase]);
+  assert.deepEqual(app.requests.map(request => request.input), [previewBase, previewHistory, previewCareer, previewBase, previewHistory, previewCareer, previewBase]);
 });
 
 test('archive precedence: canonical archive route reads the archive under a global profile outage', async () => {

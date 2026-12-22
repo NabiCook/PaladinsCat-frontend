@@ -45,7 +45,7 @@ import {
   mapProfileEnvelope,
   matchEnvelopeFromPayload,
 } from "./mcts-test-api.mjs";
-import { checkMarkers, normalizeCareer, normalizeDetail, normalizeLoadouts, utc, integer, restricted } from "./mcts-live-data.mjs";
+import { championName, checkMarkers, normalizeCareer, normalizeDetail, normalizeLoadouts, utc, integer, restricted } from "./mcts-live-data.mjs";
 import { aggregateCapture, tempestCapture } from "./mcts-captures.mjs";
 import { historyStore } from "./mcts-history-store.mjs";
 
@@ -470,11 +470,15 @@ function projectHistoryRow(row, playerId) {
   }
   try {
     checkMarkers(row);
+    if (restricted(row)) throw new Error("Restricted history row");
     served.entry_datetime = utc(served.entry_datetime);
     for (const key of ["duration_seconds","champion_id","kills","deaths","assists","damage_done","healing","gold_earned"]) {
-      if (served[key] != null) integer(served[key]);
+      served[key] = served[key] == null ? null : integer(served[key]);
     }
+    served.champion_name = championName(served.champion_id, served.champion_name);
+    if (served.task_force != null && ![1,2].includes(served.task_force)) throw new Error("Invalid team");
     if (served.win_status != null && !["Winner","Loser"].includes(served.win_status)) throw new Error("Invalid outcome");
+    if (served.dodged) served.win_status = null;
   } catch (error) {
     return { failure: malformed(error.message) };
   }
@@ -491,6 +495,14 @@ function projectHistoryRow(row, playerId) {
  * I/O types: `result: unknown, playerId: number -> {rows} | {failure}`
  */
 function historyWindow(result, playerId) {
+  if (!Array.isArray(result)) {
+    try {
+      checkMarkers(result);
+      if (restricted(result)) throw new Error("Restricted history");
+    } catch (error) {
+      return { failure: malformed(error.message) };
+    }
+  }
   if (!Array.isArray(result) && result && (result.player_id != null && Number(result.player_id) !== playerId ||
       result.row_count != null && result.row_count !== result.rows?.length)) {
     return { failure: malformed("relay history owner or count mismatch") };
@@ -594,16 +606,19 @@ function projectPublicProfile(result, playerId) {
     checkMarkers(result);
     checkMarkers(result.player);
     if (restricted(result) || restricted(result.player) ||
+        (result.player_id != null && Number(result.player_id) !== playerId) ||
         (result.player.player_id != null && Number(result.player.player_id) !== playerId)) {
       return { failure: malformed("Unexpected private or mismatched profile") };
     }
+    if (result.player.level != null) integer(result.player.level);
     const projected = mapProfileEnvelope(normalizeIdentity(result));
     if (projected.player.id !== playerId) {
       return { failure: malformed(`relay profile identity ${projected.player.id} does not own playerId ${playerId}`) };
     }
     const player = { ...projected.player };
     const avatar = result?.player?.avatar;
-    if (!player.name.trim()) throw new Error("Blank player name");
+    player.name = player.name.trim();
+    if (!player.name) throw new Error("Blank player name");
     if (typeof avatar === "string" && /^(?:https:\/\/hirez-api\.onrender\.com\/paladins\/avatar\/)?[1-9]\d{0,9}$/.test(avatar.trim())) {
       player.avatar = avatar.trim();
     } else if (typeof avatar !== "number") delete player.avatar_id;
@@ -1242,6 +1257,7 @@ async function handleRequest(request, response, runtime) {
           ...DATA_STATUS, player_id: player.player_id, match_id: id, queue_id: match.queue_id,
           champion_id: player.champion_id, task_force: player.task_force, duration_seconds: match.duration_seconds,
           time_in_match: player.time_in_match, damage: player.damage_done_physical, healing: player.healing,
+          healing_self: player.healing_self,
           credits: player.gold_earned, shielding: player.damage_mitigated, objective: player.objective_assists,
         });
       }

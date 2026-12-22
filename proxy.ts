@@ -137,7 +137,7 @@ async function spaDocumentResponse(request: NextRequest, headers?: Headers): Pro
     // The same origin may have served the ordinary API shell earlier.
     const shell = readFileSync("public/app/index.html", "utf8")
       .replace("<head>", '<head><meta name="pc-data-source" content="mcts-preview">')
-      .replace(/(\/app\/discovery-(?:api|archive|player-details|match-features|browse)\.js\?)/g, "$1mctsPreview=1&");
+      .replace(/(\/app\/discovery-(?:api|archive|player-details|match-features|browse)\.js\?)/g, "$1mctsPreview=2&");
     return new NextResponse(request.method === "HEAD" ? null : shell, {
       headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store" },
     });

@@ -182,12 +182,13 @@ test('local adapter resolves catalog IDs, normalizes fact slots, and renders win
   assert.equal(row.querySelectorAll('.match-asset-level').map(n => n.textContent).join(), '5,1');
 });
 
-test('verified metrics distinguish observed time, missing time, zero time and absent counters', async () => {
+test('verified rates use match duration for every player and preserve missing counters', async () => {
   const response = matchData(), item = response.matches[0];
   item.match.duration_seconds = 120;
   item.fact.match = structuredClone(item.match);
   Object.assign(item.players[0], { time_in_match: 60, kills_bot: 2, killing_spree_max: 7, multi_kill_max: 3 });
   item.players[1].time_in_match = 0;
+  Object.assign(item.players[2], { kills: 8, deaths: 2, assists: 5, kda: 99 });
   item.fact.players = structuredClone(item.players);
   const { host } = await visit({ response, identity: { id: 3, linked_player_id: 42 } });
   assert.ok(host.byText('Bot kills'));
@@ -197,8 +198,11 @@ test('verified metrics distinguish observed time, missing time, zero time and ab
   assert.equal(host.byText('WPM'), undefined);
   const cards = host.querySelectorAll('.match-stat-card');
   const stat = (idx, name) => cards[idx].all().find(n => n.children[0]?.textContent === name)?.children[1].textContent;
-  assert.equal(stat(0, 'DPM'), '100');
-  assert.equal(stat(1, 'DPM'), '—');
+  assert.equal(stat(1, 'KDA'), '—');
+  assert.equal(stat(2, 'KDA'), '5.25');
+  assert.equal(item.fact.players[2].kda, 99);
+  assert.equal(stat(0, 'DPM'), '50');
+  assert.equal(stat(1, 'DPM'), '50');
   assert.equal(stat(2, 'DPM'), '50');
   assert.equal(stat(0, 'HPM'), '—');
   assert.equal(stat(2, 'HPM'), '0');

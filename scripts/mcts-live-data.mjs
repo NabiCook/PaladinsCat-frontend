@@ -31,29 +31,47 @@ export function utc(value) {
 }
 export function championName(id, fallback) { return champions.get(id)?.name || label(fallback); }
 
+function checkOwner(row, playerId) {
+  checkMarkers(row);
+  if (restricted(row) || (row.player_id != null && row.player_id !== playerId)) {
+    throw new Error("Invalid public player owner");
+  }
+}
+
+// The career projection can contain K/D in its kda slot. Use the same
+// half-assist calculation for each queue/champion pair and each scoreboard.
+function kda({ kills, deaths, assists }) {
+  if (kills == null || assists == null || !(deaths > 0)) return null;
+  return Math.round((kills + assists / 2) * 100 / deaths) / 100;
+}
+
+function perMinute(value, duration) {
+  return value != null && duration > 0 ? Math.round(value * 6000 / duration) / 100 : null;
+}
+
 export function normalizeCareer(body, source) {
-  checkMarkers(source);
-  checkMarkers(source.career);
-  if (restricted(source) || restricted(source.career) ||
-      (source.row_count != null && source.row_count !== body.champion_stats.length)) {
-    throw new Error("Invalid public career owner or count");
+  const playerId = integer(body.player_id, 1);
+  checkOwner(source, playerId);
+  checkOwner(source.career, playerId);
+  if (source.row_count != null && source.row_count !== body.champion_stats.length) {
+    throw new Error("Invalid public career count");
   }
   const seen = new Set();
   const stats = body.champion_stats.map((row, i) => {
-    const original = source.career.champion_stats[i];
-    checkMarkers(original);
-    if (original.player_id != null && original.player_id !== body.player_id) throw new Error("Career owner mismatch");
+    checkOwner(source.career.champion_stats[i], playerId);
     const id = integer(row.champion_id, 1);
-    const key = id + ":" + integer(row.queue_id);
+    const key = id + ":" + integer(row.queue_id, 1);
     if (seen.has(key)) throw new Error("Repeated champion in one queue");
     seen.add(key);
-    for (const field of MCTS_CAREER_ROW_FIELDS) {
-      if (field !== "champion_name" && row[field] != null) integer(row[field]);
-    }
-    row.champion_name = championName(row.champion_resolved_id || id, row.champion_name);
-    return row;
+    const stat = {};
+    for (const field of MCTS_CAREER_ROW_FIELDS) if (field !== "champion_name") stat[field] = nullable(row[field]);
+    stat.champion_name = championName(stat.champion_resolved_id || id, row.champion_name);
+    stat.games = stat.wins == null || stat.losses == null ? null : integer(stat.wins + stat.losses);
+    stat.kda = kda(stat);
+    return stat;
   });
   const queues = (source.queues ?? []).map(q => {
+    checkMarkers(q);
     const row = { queue_id: integer(q.queue_id, 1) };
     for (const key of ["name_msg_id", "desc_msg_id", "queue_type_value_id", "ranking_type_id", "sort_order", "ui_hint_value_id"]) {
       row[key] = nullable(q[key]);
@@ -61,29 +79,38 @@ export function normalizeCareer(body, source) {
     return row;
   });
   if (new Set(queues.map(q => q.queue_id)).size !== queues.length) throw new Error("Repeated queue");
-  const identities = body.champions.map(row => ({
-    champion_id: integer(row.champion_id, 1), champion_name: championName(row.champion_id, row.champion_name),
-  }));
-  // The fixture projection's provenance describes its own captured player.
-  delete body.provenance;
-  const matches = body.matches.map(event => ({
-    match_id: integer(event.match_id, 1), queue_id: integer(event.queue_id, 1),
-    entry_datetime: utc(event.entry_datetime),
-  }));
-  return { ...body, ...DATA_STATUS, champion_stats: stats, champions: identities, queues, matches };
+  const identities = body.champions.map((row, i) => {
+    checkOwner(source.career.champions[i], playerId);
+    return { champion_id: integer(row.champion_id, 1), champion_name: championName(row.champion_id, row.champion_name) };
+  });
+  const matches = body.matches.map((event, i) => {
+    checkOwner(source.career.matches[i], playerId);
+    return { match_id: integer(event.match_id, 1), queue_id: integer(event.queue_id, 1),
+      entry_datetime: utc(event.entry_datetime) };
+  });
+  if (new Set(matches.map(row => row.match_id)).size !== matches.length) throw new Error("Repeated career event");
+  // The aggregate carries only a mastery availability status and reason.
+  const mastery = {};
+  if (label(body.mastery?.status)) mastery.status = body.mastery.status;
+  if (label(body.mastery?.reason)) mastery.reason = body.mastery.reason;
+  return { ...DATA_STATUS, player_id: playerId, ...(label(body.name) && { name: label(body.name) }),
+    ...(body.unavailable && { unavailable: body.unavailable }), mastery, champion_stats: stats, champions: identities, queues, matches };
 }
 
 export function normalizeLoadouts(result, id) {
-  checkMarkers(result);
-  if (restricted(result) || restricted(result.player) || result.player?.id !== id || !Array.isArray(result.loadouts) ||
+  checkOwner(result, id);
+  checkOwner(result.player, id);
+  if (result.player.id !== id || !Array.isArray(result.loadouts) ||
       (result.loadout_count != null && result.loadout_count !== result.loadouts.length)) {
     throw new Error("Invalid loadout owner or count");
   }
   const loadouts = result.loadouts.map(row => {
+    checkOwner(row, id);
     if (!Array.isArray(row.cards)) throw new Error("Missing card list");
     const talent = nullable(row.legendary_item_id);
     const owners = new Set([row.champion_id, talents.get(talent)?.championId].filter(Boolean));
     const deck = row.cards.filter(c => c.id !== 0).map(c => {
+      checkOwner(c, id);
       const card = cards.get(integer(c.id, 1));
       if (card?.championId) owners.add(card.championId);
       return { id: c.id, name: card?.name ?? null, level: nullable(c.level), points: nullable(c.points) };
@@ -144,7 +171,7 @@ export function normalizeDetail(envelope, matchId) {
     if ((row.roster_slot ?? slot) !== slot || (row.match_id ?? matchId) !== matchId) throw new Error("Mixed roster");
     const masked = row.player_id === 0;
     if (masked ? row.private_slot !== slot || row.player_name !== "Private"
-      : !label(row.player_name) || row.private_slot != null || row.private_profile) throw new Error("Invalid identity");
+      : !label(row.player_name) || row.private_slot != null || restricted(row)) throw new Error("Invalid identity");
     const champion = nullable(row.champion_id);
     const player = { ...DATA_STATUS, ...builds(row, matchId), match_id: matchId, roster_slot: slot,
       private_slot: masked ? slot : null, player_id: integer(row.player_id), player_name: row.player_name,
@@ -155,9 +182,13 @@ export function normalizeDetail(envelope, matchId) {
     // scoreboard.rs names these two output fields differently from the dictionary.
     player.killing_spree_max ??= nullable(row.killing_spree);
     player.damage_structure ??= nullable(row.structure_damage);
-    const { kills, deaths, assists } = player;
-    player.kda = [kills, deaths, assists].includes(null) ? null
-      : Math.round((kills + assists / 2) * 100 / Math.max(1, deaths)) / 100;
+    player.kda = kda(player);
+    // scoreboard.rs uses the match clock, even when a player joined late.
+    player.damage_per_minute = perMinute(player.damage_done_physical, match.duration_seconds);
+    player.gold_per_minute = perMinute(player.gold_earned, match.duration_seconds);
+    player.healing_per_minute = perMinute(player.healing, match.duration_seconds);
+    player.mitigation_per_minute = perMinute(player.damage_mitigated, match.duration_seconds);
+    player.self_healing_per_minute = perMinute(player.healing_self, match.duration_seconds);
     if (player.party_id) {
       const key = player.task_force + ":" + player.party_id;
       if (!parties.has(key)) parties.set(key, []);
