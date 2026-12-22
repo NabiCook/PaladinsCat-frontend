@@ -255,6 +255,88 @@ test('502 summary requires marked history matching both requested IDs and can re
   }
 });
 
+function observedResult(row, player = { id: 42, name: 'StupidKnife' }, extra = {}) {
+  return Object.assign(new Error('expected ten participants'), { status: 502, data: {
+    summary: { ...summary, task_force: 1, champion_name: 'Makoa', champion_id: 2288,
+      duration_seconds: 1162, kills: 20, deaths: 10, assists: 20, win_status: 'Winner', ...row },
+    summaryProfile: { ...marks, provisional: true, player }, ...extra,
+  } });
+}
+
+test('verified MCTS history mounts the native board with the real row only, then upgrades on retry', async () => {
+  let pending = true;
+  const { host, rendered, requests, moderation } = await visit({
+    response: () => pending ? observedResult({}) : matchData(), identity: { id: 3, linked_player_id: 42 },
+  });
+  assert.equal(rendered.length, 1);
+  const html = rendered[0];
+  assert.match(html, /id="browser-scoreboard"/);
+  assert.match(html, /class="scoreboard"/);
+  assert.equal((html.match(/class="player-row grid-row"/g) || []).length, 1);
+  const [first, second] = html.split('id="team-two"');
+  assert.match(first, /StupidKnife/);
+  assert.doesNotMatch(second, /StupidKnife/);
+  assert.match(first, /\/champions\/makoa/);
+  assert.match(first, /20 \/ 10 \/ 20/);
+  assert.match(first, /generated\.matches\.win/);
+  assert.match(first, /generated\.matches\.ranked/);
+  assert.match(html, /status-tag limited/);
+  assert.match(html, /grid-template-rows:26px 55px 29px 86px 0px 29px/);
+  assert.match(html, /class="metric damage">—/);
+  assert.doesNotMatch(html, /team-total|peak|score-bans|scoreboard-map|party-badge|\/rank/);
+  assert.ok(host.byText('MCTS'));
+  assert.ok(host.byText('1 / 10 '));
+  assert.ok(host.byText('KDA 3.00'));
+  assert.equal(host.byText('StupidKnife').href, '/players/42/matches');
+  assert.equal(host.querySelector('.match-builds'), undefined);
+  assert.equal(host.querySelector('.match-statistics'), undefined);
+  assert.equal(moderation, 0);
+  pending = false;
+  host.byText('Try again').events.click();
+  await setImmediate();
+  assert.equal(requests[0].endpoint, requests[1].endpoint);
+  assert.equal((rendered[1].match(/class="player-row grid-row"/g) || []).length, 10);
+  assert.match(rendered[1], /team-total/);
+  assert.doesNotMatch(rendered[1], /status-tag limited/);
+  assert.ok(host.querySelector('.match-statistics'));
+  assert.ok(host.querySelector('.match-builds'));
+});
+
+test('observations preserve team two, loss, missing outcomes, deathless KDA and canonical links', async () => {
+  const { host, rendered } = await visit({ query: '', response: observedResult({
+    task_force: 2, deaths: 0, win_status: 'Loser', queue_id: 424, healing: 0,
+  }, undefined, { observedPlayer: 42 }) });
+  const [first, second] = rendered[0].split('id="team-two"');
+  assert.doesNotMatch(first, /StupidKnife/);
+  assert.match(second, /StupidKnife/);
+  assert.match(second, /generated\.matches\.defeat/);
+  assert.match(second, /20 \/ 0 \/ 20/);
+  assert.match(second, /class="metric heal">0/);
+  assert.equal(host.all().some(node=>/^KDA /.test(node.textContent)), false);
+  const unknown = await visit({ response: observedResult({ win_status: null }) });
+  assert.doesNotMatch(unknown.rendered[0], /generated\.matches\.(win|defeat)/);
+  const dodge = await visit({ response: observedResult({ dodged: true }) });
+  assert.equal(dodge.rendered.length, 0);
+  assert.ok(dodge.host.byText('Dodged'));
+});
+
+test('a limited result cannot mix owners, disclose a refused identity or fill a reference or archive', async () => {
+  for (const response of [
+    observedResult({ player_id: 41 }), observedResult({ match_id: '999' }),
+    observedResult({ source: 'other' }), observedResult({ entry_datetime: 'invalid' }),
+    observedResult({}, { id: 42, name: 'private', privacy_flag: 1 }),
+    observedResult({}, { id: 99, name: 'wrong' }), observedResult({}, undefined, { observedPlayer: 99 }),
+    observedResult({}, undefined, { reason: 'source_private_profile' }),
+  ]) {
+    const { rendered, host } = await visit({ response });
+    assert.equal(rendered.length, 0);
+    assert.equal(host.querySelector('.dashboard-match-scoreboard'), undefined);
+  }
+  for (const query of ['?player=42&reference=tempest','?source=archive&player=42','?player=0','']) {
+    assert.equal((await visit({query,response:observedResult({})})).rendered.length, 0);
+  }
+});
+
 test('only the explicit Tempest control displays reference data and preserves its shared link', async () => {
   const response = { ...matchData(), previewReference: 'Tempest Stats' };
   const query = '?reference=tempest';

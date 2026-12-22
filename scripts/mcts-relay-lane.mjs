@@ -1263,11 +1263,21 @@ async function handleRequest(request, response, runtime) {
       }
       sendJson(response, 200, body);
     } catch (error) {
-      const player = url.searchParams.get("player");
-      if (runtime.history && ROUTE_ID.test(player) && error.status === 502 && !error.privacyRefused) {
-        // A public personal summary is never a replacement scoreboard.
-        const summary = await personalSummary(runtime, Number(player), id).catch(() => null);
-        if (summary) error.body.summary = summary;
+      if (runtime.history && error.status === 502 && !error.privacyRefused && !error.publicMiss) {
+        const requested = url.searchParams.getAll("player");
+        const player = requested.length ? requested[0] : runtime.history.observedPlayer(id);
+        if (requested.length <= 1 && ROUTE_ID.test(String(player)) && Number.isSafeInteger(Number(player))) {
+          // Keep this separate from the ten-slot detail envelope. The client can
+          // render a limited view, but a retry must always attempt the full read.
+          const personal = await personalSummary(runtime, Number(player), id).catch(() => null);
+          if (personal) {
+            // Multiple viewers can share the failed upstream request. Their
+            // history context belongs to this response only.
+            return sendJson(response, error.status, {
+              ...error.body, ...personal, ...(!requested.length && { observedPlayer: player }),
+            });
+          }
+        }
       }
       throw error;
     }
@@ -1356,12 +1366,24 @@ function publicIdentity(runtime, id) {
 }
 
 async function personalSummary(runtime, id, matchId) {
-  await publicIdentity(runtime, id);
+  let profile;
+  try {
+    profile = await publicIdentity(runtime, id);
+  } catch (error) {
+    // A player switch can produce a transient refusal before any identity is
+    // returned. Never retry a wrong returned identity or a privacy refusal.
+    if (error.status !== 502 || error.privacyRefused || error.body?.errorCode !== "RELAY_OPERATION_FAILED" ||
+        error.body?.error !== "player mismatch") throw error;
+    profile = await publicIdentity(runtime, id);
+  }
+  const summaryProfile = projectPublicProfile(profile, id).body;
+  if (!summaryProfile) return null;
   await historyAnswer(runtime, id, new URLSearchParams());
   const current = runtime.window(OPERATION.matches, [id]);
   const row = current.find(r => Number(r.match_id) === matchId)
     ?? runtime.history.older(id, current).find(r => Number(r.match_id) === matchId);
-  return row ? projectHistoryRow(row, id).row : null;
+  const summary = row && projectHistoryRow(row, id).row;
+  return summary ? { summary, summaryProfile } : null;
 }
 
 const invokedDirectly = process.argv[1] != null && resolve(process.argv[1]) === fileURLToPath(import.meta.url);

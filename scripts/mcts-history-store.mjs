@@ -12,7 +12,14 @@ export function historyStore(file, relay) {
   const upsert = db.prepare("INSERT OR REPLACE INTO observations VALUES (?, ?, ?, ?, ?)");
   const remove = db.prepare("DELETE FROM observations WHERE relay=? AND player=?");
   const rows = db.prepare("SELECT data FROM observations WHERE relay=? AND player=? ORDER BY json_extract(data,'$.entry_datetime') DESC, match DESC");
+  const owners = db.prepare("SELECT player FROM observations WHERE relay=? AND match=? LIMIT 2");
   return {
+    // A plain /matches/:id link can recover its context only if unambiguous.
+    // The caller still has to revalidate the player's identity and history.
+    observedPlayer(matchId) {
+      const candidates = owners.all(relay, matchId);
+      return candidates.length === 1 ? candidates[0].player : null;
+    },
     save(id, current, observed) {
       db.exec("BEGIN");
       try {

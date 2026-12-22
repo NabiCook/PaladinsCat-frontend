@@ -163,11 +163,43 @@ test("an unavailable scoreboard exposes only its verified owner's summary", asyn
   const result = await get(path);
   assert.equal(result.status, 502);
   assert.equal(result.body.summary.kills, 22);
+  assert.equal(archive.mctsProfile(result.body.summaryProfile, id).name, 'public');
+  assert.equal(result.body.observedPlayer, undefined);
   assert.equal((await get(path + "1")).body.summary, undefined);
   answers["mcts.player.matches"] = [];
   answers["mcts.player.profile"] = { player: { id, name: "old", private: true } };
   assert.equal((await get(path)).body.summary, undefined);
   assert.equal((await get("/matches/" + mid + "?reference=tempest")).status, 404);
+});
+
+test("a bare match link resolves only one retained owner and checks live access again", async t => {
+  const { get, answers } = await setup(t);
+  answers["mcts.match.detail"] = null;
+  const path = "/matches/" + mid + "?source=mcts";
+  assert.equal((await get(path)).body.summary, undefined);
+  await get("/players/" + id + "/matches");
+  const { status, body } = await get(path);
+  assert.equal(status, 502);
+  assert.equal(body.observedPlayer, id);
+  assert.equal(body.summary.player_id, id);
+  assert.equal(body.summaryProfile.player.name, "public");
+  for (const suffix of ["&player=", "&player=0", "&player=" + id + "&player=42"]) {
+    assert.equal((await get(path + suffix)).body.summary, undefined);
+  }
+  answers["mcts.player.profile"] = { player: { id, name: "public", is_private: true } };
+  assert.equal((await get(path)).body.summary, undefined);
+  answers["mcts.player.profile"] = identity;
+  assert.equal((await get(path)).body.summary, undefined);
+});
+
+test("history cannot choose a different viewer's match context", () => {
+  const store = historyStore(":memory:", "live");
+  try {
+    store.save(id, [row], row.entry_datetime);
+    assert.equal(store.observedPlayer(mid), id);
+    store.save(5, [{ ...row, player_id: 5 }], row.entry_datetime);
+    assert.equal(store.observedPlayer(mid), null);
+  } finally { store.close(); }
 });
 
 test("actual website validator accepts the marked full mirror with two masked slots", async t => {

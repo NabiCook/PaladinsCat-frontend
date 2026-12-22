@@ -118,50 +118,85 @@
   let scoreboardModule;
   function loadScoreboard() {
     return scoreboardModule ||= (window.DiscoveryApi?.mctsPreview === true
-      ? import('./discovery-scoreboard.js?v=14')
+      ? import('./discovery-scoreboard.js?v=15')
       : import('./discovery-scoreboard.js?v=13')).catch(error => { scoreboardModule = null; throw error; });
   }
 
-  // A failed full detail lookup can still carry the requesting player's history row.
-  // It is never a roster and cannot grant access to match-only sections.
-  async function matchSummary(output, raw, player, id, current, retry) {
-    let row;
-    try { [row] = window.DiscoveryArchive.mctsHistory([raw], player); }
-    catch { return false; }
-    if (String(row.match_id) !== id) return false;
+  function mountScoreboard(output, detail, identity) {
+    if (!window.DiscoveryScoreboard) throw Error('Scoreboard unavailable.');
+    const scoreboard = el('div', 'dashboard-match-scoreboard');
+    scoreboard.dataset.scoreboardRoot = '';
+    output.append(scoreboard);
+    window.DiscoveryScoreboard.mount(scoreboard, detail, identity);
+  }
+
+  // A history observation is deliberately separate from the full match contract.
+  // It can populate the native board, never a team total, build or access grant.
+  async function matchSummary(output, data, requested, id, identity, current, retry) {
+    const player = requested ?? String(data.observedPlayer ?? '');
+    if (!/^[1-9]\d*$/.test(player) || !Number.isSafeInteger(Number(player)) ||
+        (!requested && !data.summaryProfile) || (data.observedPlayer != null && String(data.observedPlayer) !== player)) return false;
+    const [row] = window.DiscoveryArchive.mctsHistory([data.summary], player);
+    if (String(row.match_id) !== id || !Number.isFinite(Date.parse(row.entry_datetime))) return false;
+    const profile = data.summaryProfile;
+    let owner;
+    if (profile) {
+      for (const item of [profile,profile.player]) {
+        if (!item || (item.player_id != null && String(item.player_id) !== player) ||
+            ['private','is_private','private_profile','privacy_flag'].some(key=>item[key]!=null && ![false,0,'0'].includes(item[key])) ||
+            String(item.status).toLowerCase()==='private') return false;
+      }
+      owner = window.DiscoveryArchive.mctsProfile(profile, player);
+    }
     const champion = row.champion_name || (row.champion_id && (await roster().catch(() => [])).find(c => c.id === row.champion_id)?.name);
     if (!current()) return true;
-    const section = el('section', 'discovery-panel match-detail-section');
-    const notice = el('p', 'discovery-copy', message('generated.matches.matchDetailsUnavailable', 'Match details unavailable'));
-    notice.setAttribute('role', 'status');
-    const title = el('h2');
-    title.append(link(message('mctsProfile.playerId', 'Player #{value1}', {value1:player}), '/players/' + player + '/matches'));
-    const result = row.dodged || !row.win_status ? '—' : row.win_status === 'Winner'
-      ? message('generated.matches.win','Win') : message('generated.matches.defeat','Defeat');
-    const queue = ({
-      486: ['generated.matches.ranked', 'Ranked'], 424: ['stats.performance.siege', 'Siege'],
-      437: ['discovery.mode.payload', 'Payload'], 452: ['stats.performance.onslaught', 'Onslaught'],
-      469: ['stats.scope.teamDeathmatch', 'Team Deathmatch'],
-    })[row.queue_id];
-    const metrics = el('dl', 'players-metrics');
-    for (const [key, label, value] of [
-      ['generated.matches.champion', 'Champion', champion || (row.champion_id ? '#' + row.champion_id : '—')],
-      ['generated.players.queue', 'Queue', queue ? message(...queue) : '#' + row.queue_id],
-      ['generated.matches.date.eb9a4bc', 'Date', date(row.entry_datetime)],
-      ['generated.matches.duration', 'Duration', duration(row.duration_seconds)],
-      ['generated.players.result', 'Result', result],
-      ['common.metrics.kda', 'KDA', [row.kills, row.deaths, row.assists].map(value => fmt(value)).join(' / ')],
-      ['generated.matches.damage', 'Damage', fmt(row.damage_done)],
-      ['generated.matches.healing', 'Healing', fmt(row.healing)],
-      ['generated.matches.credits', 'Credits', fmt(row.gold_earned)],
-    ]) {
-      const pair = el('div');
-      pair.append(el('dt', '', message(key, label)), el('dd', '', value));
-      metrics.append(pair);
+    const playerLabel = message('mctsProfile.playerId','Player #{value1}',{value1:player});
+    const label = owner?.name || String(playerLabel);
+    const notice = el('div','discovery-toolbar');
+    notice.setAttribute('role','status');
+    notice.append(link(owner?.name || playerLabel, '/players/'+player+'/matches'),
+      el('span','discovery-copy','MCTS'),
+      el('span','discovery-copy',message('generated.players.recentMatches','Recent matches')));
+    const {kills,deaths,assists} = row;
+    if (row.task_force && !row.dodged && [424,428,437,452,469,486].includes(row.queue_id)) {
+      const coverage = el('span','discovery-copy','1 / 10 ');
+      coverage.append(el('span','',message('generated.stats.players','players')));
+      notice.append(coverage);
+    } else {
+      notice.append(el('span','discovery-copy',message('generated.matches.matchDetailsUnavailable','Match details unavailable')));
     }
-    section.append(notice, title, metrics, button(message('async.tryAgain', 'Try again'), retry));
+    if (!row.dodged && deaths > 0 && kills != null && assists != null) {
+      notice.append(el('strong','', 'KDA '+((kills + assists / 2) / deaths).toFixed(2)));
+    }
+    notice.append(button(message('async.tryAgain','Try again'), retry));
     output.classList.remove('discovery-state');
-    output.replaceChildren(section);
+    output.replaceChildren();
+    const team = row.task_force;
+    if (team && !row.dodged) {
+      const marks = {source:'mcts', authoritative:false, stats_eligible:false, provisional:true};
+      const match = {
+        ...marks, match_id:row.match_id, queue_id:row.queue_id, entry_datetime:row.entry_datetime,
+        duration_seconds:row.duration_seconds, limited:true,
+        is_ranked:[486,428].includes(row.queue_id) ? true : [424,437,452,469].includes(row.queue_id) ? false : null,
+        winning_task_force:row.win_status === 'Winner' ? team : row.win_status === 'Loser' ? 3-team : null,
+      };
+      const participant = {
+        ...row, player_name:label, champion_name:champion || null, damage_done_physical:row.damage_done ?? null,
+        profile_snapshot:owner?.level != null ? {level:owner.level} : null,
+      };
+      mountScoreboard(output, {...marks, coverage:'player-history', match, players:[participant]}, identity);
+    } else {
+      // Unassigned players and dodges do not belong in either team's rows.
+      const queue = ({486:['generated.matches.ranked','Ranked'],424:['stats.performance.siege','Siege'],
+        437:['discovery.mode.payload','Payload'],452:['stats.performance.onslaught','Onslaught'],
+        469:['stats.scope.teamDeathmatch','Team Deathmatch']})[row.queue_id];
+      table(output, [message('generated.matches.champion','Champion'), message('generated.players.queue','Queue'),
+        message('generated.matches.date.eb9a4bc','Date'),message('generated.matches.duration','Duration'),
+        message('generated.players.result','Result'),message('common.playerChampions.kdaShort','K / D / A')],
+        [[champion||'—',queue?message(...queue):'#'+row.queue_id,date(row.entry_datetime),duration(row.duration_seconds),
+          row.dodged?message('generated.players.dodged','Dodged'):row.win_status||'—',[kills,deaths,assists].map(value=>fmt(value)).join(' / ')]]);
+    }
+    output.append(notice);
     return true;
   }
 
@@ -208,11 +243,21 @@
       const current=()=>latest(output,seq)&&output.isConnected&&!controller.signal.aborted&&A.currentPath()===path;
       try {
         const endpoint = preview ? window.DiscoveryArchive.mctsMatch(id) + (context ? '&' + context : '') : window.DiscoveryArchive.match(id,older);
-        const [raw,identity] = await Promise.all([
-          A.request(endpoint,{timeoutMs:130000,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(130000)])}),
+        // An upstream 502 can arrive before the lazy scoreboard module. Wait
+        // for its import and the viewer identity before choosing a renderer.
+        const [response,identity] = await Promise.all([
+          A.request(endpoint,{timeoutMs:130000,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(130000)])})
+            .then(raw=>({raw}),error=>({error})),
           A.getUser(true),loadScoreboard()
         ]);
         if(!current())return;
+        const {raw,error}=response;
+        if(error){
+          if(preview && !reference && (player || !params.has('player')) && error.status===502 &&
+             error.data?.summary && error.data.reason!=='source_private_profile' &&
+             await matchSummary(output,error.data,player,id,identity,current,()=>void load()))return;
+          throw error;
+        }
         if(preview) {
           window.DiscoveryArchive.mctsMatchDetail(raw,id);
           const source = raw.previewReference, nestedSource = raw.dataStatus?.reference;
@@ -229,16 +274,12 @@
         output.replaceChildren();
         output.classList.remove('discovery-state');
         if(reference) output.append(el('p','discovery-copy',raw.previewReference));
-        const scoreboard=el('div','dashboard-match-scoreboard');
-        scoreboard.dataset.scoreboardRoot='';
-        output.append(scoreboard);
+        mountScoreboard(output,detail,identity);
         if (older && (['partial','unverified'].includes(raw.quality ?? raw.dataStatus?.status) || raw.stats_eligible === false || detail.players.length < 10)) {
           const warning=el('p','discovery-copy',message('history.archiveUnverified','Archived match data may be incomplete or unverified; its statistics may not be eligible for aggregation.'));
           warning.setAttribute('role','status');
           output.append(warning);
         }
-        if (!window.DiscoveryScoreboard) throw Error('Scoreboard unavailable.');
-        window.DiscoveryScoreboard.mount(scoreboard,detail,identity);
         if(access.loadouts) await window.DiscoveryMatchFeatures.renderLoadouts(output,detail,current);
         if(!current())return;
         if(access.fullDetails) await window.DiscoveryMatchFeatures.render(output,detail,current);
@@ -258,8 +299,6 @@
       } catch(error) {
         if(!current())return;
         const retry = () => void load();
-        if (player && !reference && error.status === 502 && error.data?.summary &&
-            await matchSummary(output, error.data.summary, player, id, current, retry)) return;
         const permanent=error.code==='COLD_ARCHIVE_INCOMPLETE'||error.code==='COLD_ARCHIVE_INVALID';
         const copy=error.code==='COLD_ARCHIVE_INCOMPLETE'?message('history.archiveIncomplete','Stored match data is incomplete: the player roster is missing.')
           : error.code==='COLD_ARCHIVE_INVALID'?message('history.archiveInvalid','Stored match data failed validation and cannot be displayed.')
