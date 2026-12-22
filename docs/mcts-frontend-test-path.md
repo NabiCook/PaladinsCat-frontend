@@ -102,6 +102,9 @@ identical concurrent reads coalesced, bounded entry count, and
 `Cache-Control: no-store` to the browser. Errors, privacy refusals and malformed results are never cached; there is
 no prefetch, no polling, no retry and no stale-on-error, and a confirmed transport failure clears the generation.
 Relay failures keep their live error. A failed call never substitutes a comparison record.
+On the public player page the client repeats the identity read once only for the relay's exact
+HTTP 502 `mcts.player.profile` / `RELAY_OPERATION_FAILED` / `player mismatch` refusal. It validates
+the response again. Private players, wrong returned IDs and other failures do not qualify.
 
 ### Local history and optional controls
 

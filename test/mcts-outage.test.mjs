@@ -950,6 +950,30 @@ test('local MCTS overview reconciles window totals, chronological chart, exact q
   assert.deepEqual(app.requests.map(request => request.input), [previewBase, previewHistory]);
 });
 
+test('only a transient identity refusal is retried once and the returned identity must still match', async () => {
+  const failure = Object.assign(new Error('Relay refused profile'), { status: 502, data: {
+    error: 'player mismatch', errorCode: 'RELAY_OPERATION_FAILED', operation: 'mcts.player.profile',
+  } });
+  for (const [kind, count] of [['recover', 2], ['persistent', 2], ['private', 1], ['wrongId', 1]]) {
+    const { app } = previewSpa();
+    let reads = 0;
+    app.setResponder(async input => {
+      if (input !== previewBase) return [];
+      reads++;
+      if (kind === 'wrongId') return { ...markedProfile(), player: { id: 42, name: 'wrong' } };
+      if (kind === 'private') throw Object.assign(new Error('Private'), { status: 403 });
+      if (reads === 1 || kind === 'persistent') throw failure;
+      return markedProfile();
+    });
+    app.navigate(previewBase);
+    await settle(7);
+    assert.equal(reads, count);
+    const page = app.page('player-' + PID + '-overview');
+    assert.equal(page.textContent.includes('NabiCookTV'), kind === 'recover');
+    assert.equal(app.requests.some(request => request.input === previewHistory), kind === 'recover');
+  }
+});
+
 test('overview career expands independently even with empty history', async () => {
   const career = { player_id: Number(PID), champion_stats: [
     { champion_id: 2479, queue_id: 424, wins: 8, losses: 1, kills: 40, deaths: 30, assists: 60 },

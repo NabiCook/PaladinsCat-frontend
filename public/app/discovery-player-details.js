@@ -648,7 +648,15 @@
   const previewRequests=new Map();
   async function previewRead(path) {
     if(previewRequests.has(path))return previewRequests.get(path);
-    const request=App.request(path,{timeoutMs:30000,retries:0});
+    const read=()=>App.request(path,{timeoutMs:30000,retries:0});
+    const request=read().catch(error=>{
+      // On a player switch the relay sometimes refuses a read before
+      // returning any identity. Repeat that exact refusal once. A returned
+      // identity is always checked and never retried on an ownership error.
+      if(/^\/players\/[1-9]\d*$/.test(path)&&error?.status===502&&error.data?.operation==='mcts.player.profile'&&
+        error.data?.errorCode==='RELAY_OPERATION_FAILED'&&error.data?.error==='player mismatch')return read();
+      throw error;
+    });
     previewRequests.set(path,request);
     try{return await request;}finally{previewRequests.delete(path);}
   }
