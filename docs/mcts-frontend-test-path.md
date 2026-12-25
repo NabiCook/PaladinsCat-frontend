@@ -32,79 +32,45 @@ Next dev registers `.next-mcts` in `next-env.d.ts` and `tsconfig.json`; restore 
 On Windows, check ports `3310` and `3110` after a Playwright run and terminate any surviving node child process.
 Render path: the two pages are the shell views rendered by `public/app/discovery-player-details.js` (profile) and `public/app/discovery-scoreboard.js` (match, which joins `matches[].fact.players[]` by stringified `player_id` and draws the party badge and talent link); the React match-detail surface is not on this path.
 
-## Relay lane (dev-only live data)
+## Live website API preview
 
-`scripts/mcts-relay-lane.mjs` maps ten operations from the VPS relay's single `POST /v1/call` operation
-surface, so a local `next dev` reads live MCTS data through `NEXT_SERVER_API_URL` with no bespoke fetch in any React
-component. In development the launcher sets `PALADINSCAT_MCTS_PREVIEW=1`. Only that shell
-enables the MCTS-first player, chart and match views. They work independently of the Hi-Rez status gate.
-The ordinary dev launcher and production use the existing API routes. `local/api-before-mcts-feb95c7e`
-marks the prior committed API state. Preserve uncommitted files separately.
-The live lane shares catalogue lookups with the fixture mapper and constructs the full fact mirror in
-`scripts/mcts-live-data.mjs`. The five catalogue and
-activity routes serve the relay envelope the wrapper produced, after the lane re-checks its marks and collection
-counts, because no shipped consumer shape exists for them yet.
+Run `npm run dev:mcts-live` for Next on 127.0.0.1 port 3110 and its local adapter on port 3311.
+The launcher uses `PALADINSCAT_MCTS_PREVIEW=1`, `NEXT_SERVER_API_URL=http://127.0.0.1:3311`
+and `NEXT_DIST_DIR=.next-mcts-live`. The fixture server on 3310 must be stopped.
+`node scripts/mcts-relay-lane.mjs` starts just the adapter. The public API base is
+`https://paladinscat.com/api`. The developer launcher uses ordinary website GETs and a fresh guest session
+established on the public landing page. Guest state stays in memory. The local adapter sends no browser
+credentials or developer keys. The API owns resource admission and internal relay calls.
 
-| Env var | Default | Meaning |
+The table shows the exact website paths after `/api`. Every live request adds `?source=mcts&live=1`.
+The normal site and existing outage-only selectors are separate. `local/api-before-mcts-feb95c7e`
+marks the earlier frontend rollback point.
+
+| Local GET | Website GET | Result |
 | --- | --- | --- |
-| `MCTS_RELAY_URL` | `http://100.121.67.9:3015` | Relay base URL; an unparseable value stops the lane at start |
-| `MCTS_PREVIEW_API_URL` | unset | Optional private PaladinsCat backend API base URL from the runtime topology. Set in the launcher environment before starting the lane. |
-| `PORT` | `3311` | Loopback port the lane binds |
+| `/health` | `/players/overview` | MCTS readiness only. A site without this capability returns an ordinary overview and the adapter fails closed before requesting player or match data. |
+| `/players/:id` | `/players/:id` | Verified public identity, observed time, available avatar and level, session match metrics |
+| `/players/:id/matches` | `/players/:id/matches` | Up to 50 marked recent rows. The adapter applies offset and limit on the same window. |
+| `/players/:id/mcts-profile` | `/players/:id/champions` | Career totals by champion and queue, champion and queue dictionaries, event index and mastery availability |
+| `/players/:id/loadouts` | `/players/:id/loadouts` | Public decks and cards without inventory |
+| `/matches/:id` | `/matches/:id` | Ten roster slots and an identical fact mirror. The API verifies public names, masking unverified identifiers before responding. The adapter uses a matching public history event for any missing clock. |
+| `/archive/players/:id/matches` | `/players/:id/matches` | Earlier local observations outside the verified current window |
+| `/_mcts/provenance` | Local only | Operation, API base, request ID when available, timing and cache state |
+| `/auth/me` | Local only | Guest response |
 
-```
-npm run dev:mcts-live      # lane on 127.0.0.1:3311 + next dev on 127.0.0.1:3110, dist dir .next-mcts-live
-npm run test:mcts-live     # both suites named below
-```
+The local adapter checks source and ownership before rendering. An empty history requires an explicit live MCTS
+response header. `503 MCTS_PUBLIC_ENDPOINT_REQUIRED` means the website returned its ordinary API contract.
+The launcher checks local provenance before reusing an adapter. Public traffic goes directly over HTTPS to a
+public IPv4 address with redirects disabled. Verify that the OS route uses the physical network.
 
-`node scripts/mcts-relay-lane.mjs` alone starts just the lane. `npm run dev:mcts-live` refuses to start unless the
-app port `3110` and the fixture lane's port `3310` are free, reuses an occupied `3311` only when it answers `/health`
-as this lane, and waits for that readiness answer before spawning `next dev` with
-`NEXT_SERVER_API_URL=http://127.0.0.1:3311` and `NEXT_DIST_DIR=.next-mcts-live`. The fixture lane on `3310` is never
-started or selected in live mode.
+The dashboard can also read the ordinary system status, presence, player and match overviews and search.
+Those routes cannot supply substitute data for player or match views. Direct operation transport, catalogue
+and activity fixtures are confined to isolated loopback tests. Run `npm run test:mcts-live` for the preview tests.
 
-With `MCTS_PREVIEW_API_URL` set, the dashboard can read `/system/hirez-status`, `/stats/presence`,
-`/matches/overview`, `/players/overview` and local-index search at `/search/universal`. Only GETs are forwarded,
-with no browser credentials. Status comes from the backend. Profile, history, career and match detail still use
-the live relay regardless of that status. A failed relay read never falls through to the backend.
-
-The lane binds `127.0.0.1` only and logs the resolved relay URL and port on start. It is **dev-only and
-unauthenticated on loopback**: it adds no authentication of its own, so it must never be bound to a non-loopback
-interface, and the relay it reads stays on the tailnet interface — the relay is never exposed publicly.
-
-| Route | Relay operation | Served |
-| --- | --- | --- |
-| `GET /health` | `GET /health` | `200 {status:"ok", source:"mcts-relay", relay, lines:{mcts:{state, healthy, stopReason, activeIdentities}}, relayHealth}` only when the relay answers and its MCTS line is healthy; otherwise `503 {status:"unavailable", reason:"relay-unreachable"\|"mcts-unhealthy", lines, relayHealth}` — never a configuration check dressed as readiness |
-| `GET /players/:id` | `mcts.player.profile` | Verified public identity, optional level and avatar, `observed_at` and session `match_metrics`. Private or missing player returns 404 with a reason. No private fallback. |
-| `GET /players/:id/mcts-profile` | `mcts.player.champions` | Public career, champion and queue dictionary, match index and mastery availability. A missing career returns 502. The live lane checks the public identity before serving any section. |
-| `GET /players/:id/matches` | `mcts.player.matches` | **a bare** marked history array (`[{source:"mcts", stats_eligible:false, authoritative:false, player_id, match_id, …}]`) in the archive column allowlist, sliced from one window by `limit` (default `25`, max `50`) and `offset`, with `x-mcts-coverage: window`, `x-mcts-row-count` and `x-mcts-window-count`. A window that changes under an in-progress traversal is `409 {reason:"source_changed_mid_traversal"}` instead of a silent skip |
-| `GET /matches/:id` | `mcts.match.detail` | One marked match and exact fact mirror, ten balanced roster slots, explicit bans and masked identities. A 502 may include the requested public player's personal summary after ownership and history checks. |
-| `GET /players/:id/loadouts` | `mcts.player.loadouts` | Saved decks and known card data. Inventory is excluded. |
-| `GET /archive/players/:id/matches` | `mcts.player.matches` | Previously observed public events outside the current window, newest first. |
-| `GET /catalog/profile-classes` | `mcts.catalog.profileClasses` | the wrapper's own envelope, re-checked before it is served: `{source:"mcts", stats_eligible:false, authoritative:false, class_count, classes:[{profile_id, class_name, class_msg_id, desc_msg_id}]}`, `x-mcts-coverage: catalog`. The reply is `502 {errorCode:"RELAY_BAD_RESULT"}` when a mark is missing, `classes` is not an array, `class_count` disagrees with the row count, or a `profile_id` is absent, non-positive or repeated |
-| `GET /catalog/profile-class-voice-packs` | `mcts.catalog.voicePacks` | the same gate over `{voice_pack_count, voice_packs:[{item_id, item_type_value_id, item_subtype_value_id, quality_value_id, icon_id, name_msg_id, desc_msg_id, required_level, use_leveling_flag, obtainability_value_id}]}`, keyed by `item_id`, `x-mcts-coverage: catalog` |
-| `GET /esports/matchups` | `mcts.esports.matchups` | the same gate over `{event_count, events[…], matchup_count, matchups[…], team_count, teams}`, keyed by `esports_event_id` and `esports_matchup_id`; `teams` is empty and `team_count` is `0` by contract, `x-mcts-coverage: esports` |
-| `GET /activities/full` | `mcts.activities.full` | the same gate over `{activity_count, activities[…], goal_group_count, goal_groups[…]}`, keyed by `activity_id` and `activity_goal_group_id`, `x-mcts-coverage: activities` |
-| `GET /players/:id/activities` | `mcts.player.activities` | the same gate plus an identity check: a reply whose `player_id` is not the requested id is `502` rather than another player's goals, `x-mcts-coverage: activities`. The operation is callable but evidence-limited — the only archived transaction is an upstream failure marker, so the relay's `502 {errorCode:"RELAY_OPERATION_FAILED", error:"failure-marked reply"}` is passed through and never turned into an empty goal list |
-| `GET /auth/me` | none | `401 {error:"not authenticated"}` |
-| `GET /_mcts/provenance` | none | `{source, operation, requestId, retrievedAt, cached, coverage}` for the last read — no account ids, tokens or payload bodies |
-
-A single relay reply is a **bounded window** and no paging exists in the wire format, so the history route says
-`x-mcts-coverage: window` and nothing here claims full history.
-
-Relay error mapping, with the operation named in every error body: `VALIDATION_ERROR` → `400`,
-`RELAY_OPERATION_FAILED` → `502`, `RELAY_NOT_READY` → `503`, an unrecognised code → `502`, and a network failure or
-the 15 s per-call timeout → `504` carrying the underlying reason. A route id is validated before any relay call
-(`0`, a negative, a non-numeric or a padded id is a `400` naming the offending value).
-
-Reads go through a memory-only positive cache: 15 s TTL, keyed by operation + its validated argument array (empty
-for the no-argument catalogue and activity reads) + source generation, one upstream read in flight at a time,
-identical concurrent reads coalesced, bounded entry count, and
-`Cache-Control: no-store` to the browser. Errors, privacy refusals and malformed results are never cached; there is
-no prefetch, no polling, no retry and no stale-on-error, and a confirmed transport failure clears the generation.
-Relay failures keep their live error. A failed call never substitutes a comparison record.
-On the public player page the client repeats the identity read once only for the relay's exact
-HTTP 502 `mcts.player.profile` / `RELAY_OPERATION_FAILED` / `player mismatch` refusal. It validates
-the response again. Private players, wrong returned IDs and other failures do not qualify.
+The bounded 15-second read cache coalesces identical requests. After the identity check, history and career
+may overlap with a maximum of two HTTP reads at once. The upstream session serializes its wire reads.
+Privacy failures and connection losses invalidate concurrent results. A failed read never substitutes a
+comparison record. The local history store separates records by origin and player.
 
 ### Local history and optional controls
 

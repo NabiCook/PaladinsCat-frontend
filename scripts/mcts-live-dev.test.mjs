@@ -124,6 +124,16 @@ test("readiness accepts only a lane that answers as this lane", async () => {
   assert.deepEqual(answer, { ready: true, detail: null });
 });
 
+test("a leftover private lane never gets a health probe", async () => {
+  const calls = [];
+  const old = await listen(createServer((request, response) => {
+    calls.push(request.url);
+    send(response, 200, { source: "mcts-relay", relay: "http://100.70.0.1:3015" });
+  }));
+  assert.equal((await readLaneHealth(old)).ready, false);
+  assert.deepEqual(calls, ["/_mcts/provenance"]);
+});
+
 test("readiness rejects a listener that answers as another server", async () => {
   const impostor = await listen(createServer((request, response) => {
     send(response, 200, { status: "ok", source: "mcts-fixture" });

@@ -5,7 +5,7 @@
  * The lane (`scripts/mcts-relay-lane.mjs`) binds loopback; the app reads it
  * through `NEXT_SERVER_API_URL`, so no React component ever fetches the relay
  * directly. Both are dev-only: the lane adds no authentication of its own, and
- * the relay it reads stays on the tailnet interface.
+ * live mode uses the public PaladinsCat API over HTTPS.
  *
  * Contract: the launcher refuses to start rather than guess.
  * - the app port (`3110`) must be free, so it never replaces a running dev server,
@@ -21,6 +21,7 @@
  *       docs/mcts-frontend-test-path.md (Relay lane); env NEXT_SERVER_API_URL,
  *       NEXT_DIST_DIR, MCTS_TEST_API_PORT, PORT
  */
+import { PUBLIC_API, resolveRelayUrl } from "./mcts-relay-lane.mjs";
 import { spawn } from "node:child_process";
 import { connect } from "node:net";
 import { dirname, resolve } from "node:path";
@@ -69,7 +70,15 @@ export function probePort(port, timeoutMs = 400) {
  */
 export async function readLaneHealth(url, timeoutMs = 2_000) {
   try {
-    const response = await fetch(`${url}/health`, { signal: AbortSignal.timeout(timeoutMs) });
+    // Provenance is local. Never ask a leftover private lane to probe its upstream.
+    const options = { redirect: "error", signal: AbortSignal.timeout(timeoutMs) };
+    const provenance = await fetch(url + "/_mcts/provenance", options);
+    const info = await provenance.json();
+    if (!provenance.ok || info?.source !== LANE_SOURCE ||
+        resolveRelayUrl(info.relay) !== (url === LIVE.laneUrl ? PUBLIC_API : info.relay)) {
+      return { ready: false, detail: "MCTS source does not match the configured endpoint" };
+    }
+    const response = await fetch(url + "/health", options);
     const body = await response.json();
     if (response.ok && body?.status === "ok" && body?.source === LANE_SOURCE) {
       return { ready: true, detail: null };

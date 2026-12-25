@@ -2,8 +2,8 @@
 /**
  * Loopback-only MCTS relay lane for the PaladinsCat frontend.
  *
- * It serves the routes the frontend already consumes, from the VPS relay's
- * single `POST /v1/call` operation surface, so a local `next dev` can read live
+ * It serves the routes the frontend already consumes using the PaladinsCat
+ * website API over HTTPS, so a local `next dev` can read live
  * MCTS data through `NEXT_SERVER_API_URL` with no bespoke fetch in a React
  * component. The route bodies are the ones the shipped consumers validate:
  *
@@ -37,6 +37,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
+import { lookup } from "node:dns";
+import { BlockList, isIPv4 } from "node:net";
+import { Agent, fetch as agentFetch, getSetCookies } from "undici";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -52,7 +55,7 @@ import { historyStore } from "./mcts-history-store.mjs";
 
 const LOOPBACK = "127.0.0.1";
 const DEFAULT_PORT = 3311;
-const DEFAULT_RELAY_URL = "http://100.121.67.9:3015";
+
 
 /** Per relay call: the same ceiling the fixture lane's upstream read uses. */
 export const RELAY_TIMEOUT_MS = 15_000;
@@ -193,15 +196,97 @@ const PREVIEW_READS = new Map([
   ["/search/universal", ["q", "limit"]],
 ]);
 
+// The dev server is a first-party website client. It establishes its own
+// short-lived guest context from the public landing page. No local browser
+// session, developer key or raw relay operation crosses the public boundary.
+export const PUBLIC_API = "https://paladinscat.com/api";
+function websiteClient(api) {
+  let guest, checking;
+  let availableUntil = 0;
+  async function openGuest(signal) {
+    if (api !== PUBLIC_API) return null; // isolated loopback tests
+    const response = await directFetch(new URL("/", api), { signal, headers: { accept: "text/html" } });
+    await response.body?.cancel();
+    const cookie = getSetCookies(response.headers).find(c => c.name === "__Host-pc_guest" && c.secure && !c.domain && c.path === "/");
+    if (!response.ok || !cookie?.value) throw new Error("Website guest admission unavailable");
+    return cookie.name + "=" + cookie.value;
+  }
+  async function get(path, signal) {
+    guest ??= openGuest(signal).catch(error => { guest = null; throw error; });
+    const cookie = await guest;
+    const headers = { accept: "application/json" };
+    if (cookie) headers.cookie = cookie;
+    const response = await directFetch(api + path, { signal, headers });
+    if (response.status === 401 || response.status === 403) guest = null;
+    return response;
+  }
+  async function check(signal) {
+    const response = await get("/players/overview?source=mcts&live=1", signal);
+    const body = await readJson(response);
+    if (!response.ok || body?.source !== "mcts" || typeof body.healthy !== "boolean") {
+      throw refusal(503, "health", { errorCode: "MCTS_PUBLIC_ENDPOINT_REQUIRED", error: "The public API has no live MCTS route." });
+    }
+    if (!body.healthy) throw refusal(503, "health", { errorCode: "RELAY_NOT_READY", error: "MCTS relay unavailable" });
+    availableUntil = Date.now() + CACHE_TTL_MS;
+  }
+  function ready(signal) {
+    if (Date.now() < availableUntil) return Promise.resolve();
+    checking ??= check(signal).finally(() => { checking = null; });
+    return checking;
+  }
+  async function read(operation, args, timeoutMs) {
+    const signal = AbortSignal.timeout(timeoutMs);
+    const id = args[0];
+    const path = {
+      [OPERATION.profile]: "/players/" + id,
+      [OPERATION.matches]: "/players/" + id + "/matches",
+      [OPERATION.champions]: "/players/" + id + "/champions",
+      [OPERATION.loadouts]: "/players/" + id + "/loadouts",
+      [OPERATION.matchDetail]: "/matches/" + id,
+    }[operation];
+    if (!path || !Number.isSafeInteger(id) || id < 1) {
+      throw refusal(404, operation, { error: "Unsupported website resource" });
+    }
+    try {
+      await ready(signal);
+      const response = await get(path + "?source=mcts&live=1", signal);
+      const result = await readJson(response);
+      if (!response.ok) {
+        const errorCode = result?.error?.code;
+        const error = refusal(response.status, operation, { errorCode, error: "MCTS website read unavailable" });
+        error.privacyRefused = [401, 403].includes(response.status) || errorCode === "MCTS_PLAYER_UNAVAILABLE";
+        error.publicMiss = response.status === 404;
+        error.transportFailure = response.status >= 500;
+        throw error;
+      }
+      const marked = row => row?.source === "mcts" && row.authoritative === false && row.stats_eligible === false;
+      if (operation === OPERATION.matches
+        ? !Array.isArray(result) || !result.every(marked) || (!result.length && response.headers.get("x-paladinscat-mcts") !== "live")
+        : !marked(result)) {
+        availableUntil = 0;
+        throw refusal(503, operation, { errorCode: "MCTS_PUBLIC_ENDPOINT_REQUIRED", error: "Live MCTS attribution missing" });
+      }
+      return { result, requestId: response.headers.get("x-request-id") ?? null };
+    } catch (cause) {
+      if (cause instanceof RelayFailure) throw cause;
+      const error = refusal(504, operation, { errorCode: "RELAY_UNREACHABLE", error: "Website unavailable" });
+      error.transportFailure = true;
+      throw error;
+    }
+  }
+  return { get, ready, read };
+}
+
 async function previewRead(response, runtime, url) {
   const allowed = PREVIEW_READS.get(url.pathname);
   if ([...url.searchParams.keys()].some(key => !allowed.includes(key))) {
     return sendJson(response, 400, { error: "unsupported preview query" });
   }
   try {
-    const upstream = await fetch(runtime.previewApiUrl + url.pathname + url.search, {
+    const upstream = runtime.website
+      ? await runtime.website.get(url.pathname + url.search, AbortSignal.timeout(Math.min(runtime.timeoutMs, 5000)))
+      : await directFetch(runtime.previewApiUrl + url.pathname + url.search, {
       headers: { accept: "application/json" },
-      redirect: "error",
       signal: AbortSignal.timeout(Math.min(runtime.timeoutMs, 5000)),
     });
     const body = await readJson(upstream);
@@ -271,27 +356,47 @@ function isPublicMiss(status, envelope) {
     || /\bunknown player\b|\bno public player\b/i.test(text);
 }
 
-/**
- * Normalise the configured relay base url.
- * Contract: accepts only a parseable `http`/`https` url with a host; every
- * other value throws, so a typo stops the lane instead of pointing it at
- * nothing. Trailing slashes are dropped so operation paths join cleanly.
- * refs: env MCTS_RELAY_URL
- * I/O types: `raw: string -> base url without a trailing slash`
- */
+// Check literal addresses and the DNS result used by each new connection.
+const nonPublic = new BlockList();
+for (const [address, prefix] of [
+  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
+  ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.0.2.0", 24],
+  ["192.168.0.0", 16], ["198.18.0.0", 15], ["198.51.100.0", 24],
+  ["203.0.113.0", 24], ["224.0.0.0", 3],
+]) nonPublic.addSubnet(address, prefix);
+
+const direct = new Agent({
+  connect: {
+    family: 4,
+    lookup(host, _options, done) {
+      lookup(host, { family: 4 }, (error, address) => {
+        if (error) return done(error);
+        if (!isIPv4(address) || nonPublic.check(address)) return done(new Error("Public IPv4 required"));
+        done(null, address, 4);
+      });
+    },
+  },
+});
+
+function directFetch(url, options) {
+  return agentFetch(url, { ...options, dispatcher: direct, redirect: "error" });
+}
+
+/** Explicit public HTTPS base, or explicit loopback for local tests. */
 export function resolveRelayUrl(raw) {
-  const value = String(raw ?? "").trim();
   let parsed;
   try {
-    parsed = new URL(value);
+    parsed = new URL(String(raw ?? "").trim());
   } catch {
-    throw new Error(`MCTS_RELAY_URL is not a parseable url: ${JSON.stringify(value)}`);
+    throw new Error("MCTS_RELAY_URL requires an explicit public HTTPS endpoint");
   }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(`MCTS_RELAY_URL must be http or https: ${JSON.stringify(value)}`);
-  }
-  if (!parsed.hostname) {
-    throw new Error(`MCTS_RELAY_URL has no host: ${JSON.stringify(value)}`);
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  const local = host === LOOPBACK || host === "[::1]";
+  if (parsed.username || parsed.password || parsed.search || parsed.hash ||
+      (parsed.protocol !== "https:" && !(local && parsed.protocol === "http:")) ||
+      (!local && (host.startsWith("[") || host.endsWith(".ts.net") ||
+        (isIPv4(host) && nonPublic.check(host))))) {
+    throw new Error("MCTS_RELAY_URL requires public HTTPS or explicit loopback");
   }
   return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
 }
@@ -342,7 +447,7 @@ async function callRelay(relayUrl, operation, args, timeoutMs) {
   const requestId = randomUUID();
   let response;
   try {
-    response = await fetch(`${relayUrl}/v1/call`, {
+    response = await directFetch(`${relayUrl}/v1/call`, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify({ operation, args, requestId }),
@@ -754,7 +859,7 @@ function scoreboardGap(envelope, matchId, native) {
 
 // The native match call contains slot identities and builds. Public names
 // require a separate, privacy-checked read. Never request a masked slot.
-function nativeRoster(result) {
+function nativeRoster(result, verifiedNames) {
   const detail = result.matches[0];
   const { match, players, fact, dataStatus } = detail;
   for (const part of [result, detail, match, fact, ...players]) {
@@ -769,7 +874,7 @@ function nativeRoster(result) {
   if (![1, 2].includes(match.winning_task_force)) throw new Error("Invalid native winner");
   players.forEach((row, index) => {
     if (row.roster_slot !== index + 1 || row.match_id !== match.match_id ||
-        (row.player_id !== 0 && row.player_name !== null) ||
+        (row.player_id !== 0 && (verifiedNames ? typeof row.player_name !== 'string' || !row.player_name.trim() : row.player_name !== null)) ||
         row.win_status !== (row.task_force === match.winning_task_force ? "Winner" : "Loser")) {
       throw new Error("Invalid native slot");
     }
@@ -817,7 +922,7 @@ async function namedRoster(runtime, players) {
 }
 
 async function completeNativeDetail(runtime, detail, requested) {
-  const players = await namedRoster(runtime, detail.players);
+  const players = runtime.website ? detail.players : await namedRoster(runtime, detail.players);
   const match = { ...detail.match };
   const id = match.match_id;
   const focus = requested ?? runtime.history?.observedPlayer(id);
@@ -842,13 +947,13 @@ async function completeNativeDetail(runtime, detail, requested) {
  * refs: public/app/discovery-match-features.js:46-71 (`raw.matches[0]`)
  * I/O types: `result: unknown, matchId: number -> {body} | {failure}`
  */
-function projectMatch(result, matchId) {
+function projectMatch(result, matchId, verifiedNames = false) {
   let envelope;
   const native = result?.matches?.[0]?.dataStatus?.reason === "native_match_rows";
   try {
     checkMarkers(result);
     if (result.matches && result.matches.length !== 1) throw new Error("Ambiguous detail");
-    envelope = native ? nativeRoster(result) : matchEnvelopeFromPayload(result);
+    envelope = native ? nativeRoster(result, verifiedNames) : matchEnvelopeFromPayload(result);
   } catch (error) {
     return { failure: matchUnprojectable("match", error.message) };
   }
@@ -884,7 +989,7 @@ async function healthAnswer(relayUrl, timeoutMs) {
   let relayHealth = null;
   let detail = null;
   try {
-    const response = await fetch(`${relayUrl}/health`, {
+    const response = await directFetch(`${relayUrl}/health`, {
       headers: { accept: "application/json" },
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -916,19 +1021,19 @@ async function healthAnswer(relayUrl, timeoutMs) {
 }
 
 /**
- * The lane's per-server read state: a memory-only positive cache, one upstream
- * read in flight at a time, coalesced identical concurrent reads, the last
+ * The lane's per-server read state: a memory-only positive cache, at most two
+ * simultaneous HTTP reads, coalesced identical concurrent reads, the last
  * call's provenance and the history window a traversal is paging over.
  *
  * Policy: entries live `cacheTtlMs` (15 s) and are keyed by operation +
  * validated argument + source generation; errors, privacy refusals and
- * malformed results are never stored; nothing is prefetched, polled, retried or
- * served stale; a confirmed transport failure bumps the generation and drops
+ * malformed results are never stored. Only the idle connection case gets a
+ * retry. Revocations and confirmed transport failures invalidate
  * every entry.
  * I/O types: `options: {relayUrl, timeoutMs, cacheTtlMs, now} -> runtime`
  */
 function createLaneRuntime(options) {
-  const { relayUrl, timeoutMs, cacheTtlMs, now } = options;
+  const { relayUrl, timeoutMs, cacheTtlMs, now, website } = options;
   const history = options.historyFile ? historyStore(options.historyFile, relayUrl) : null;
   const observed = new WeakMap();
   const cache = new Map();
@@ -938,7 +1043,16 @@ function createLaneRuntime(options) {
   // Never fan out one history window into dozens of detail requests.
   const metrics = new Map();
   let generation = 0;
-  let chain = Promise.resolve();
+  // Overlap the overview's history and career round trips. The relay
+  // still serializes the wire and owns all identity checks.
+  const waiting = [];
+  let active = 0;
+  function invalidate() {
+    generation++;
+    metrics.clear();
+    cache.clear();
+    windows.clear();
+  }
   let lastCall = null;
 
   function key(operation, args) {
@@ -975,8 +1089,17 @@ function createLaneRuntime(options) {
     return entry;
   }
 
-  function enqueue(cacheKey, operation, args, coverage, validate) {
-    const run = async () => {
+  async function enqueue(cacheKey, operation, args, coverage, validate) {
+    const version = generation;
+    const current = () => {
+      if (generation !== version) {
+        throw refusal(503, operation, { error: "MCTS read invalidated", errorCode: "RELAY_NOT_READY" });
+      }
+    };
+    if (active < 2) active++;
+    else await new Promise(resolve => waiting.push(resolve));
+    try {
+      current();
       const hit = cache.get(cacheKey);
       if (hit && hit.expiresAt > now()) {
         const entry = check(hit, cacheKey, operation, validate);
@@ -987,31 +1110,26 @@ function createLaneRuntime(options) {
       const readAt = new Date(now()).toISOString();
       let answer;
       try {
-        answer = await readWithRecovery(relayUrl, operation, args, timeoutMs);
+        answer = website ? await website.read(operation, args, timeoutMs)
+          : await readWithRecovery(relayUrl, operation, args, timeoutMs);
       } catch (error) {
         if (error.privacyRefused || error.publicMiss) {
           if (operation.startsWith("mcts.player.")) history?.purge(args[0]);
-          metrics.clear();
-          cache.clear();
-          windows.clear();
-        }
-        if (error instanceof RelayFailure && error.transportFailure) {
-          metrics.clear();
-          generation += 1;
-          cache.clear();
-          windows.clear();
+          invalidate();
+        } else if (error instanceof RelayFailure && error.transportFailure && version === generation) {
+          invalidate();
         }
         throw error;
       }
       if (operation.startsWith("mcts.player.") && [answer.result, answer.result?.player, answer.result?.career].some(restricted)) {
         history?.purge(args[0]);
-        metrics.clear();
-        cache.clear();
-        windows.clear();
+        invalidate();
         const denied = refusal(403, operation, { error: "Private player", reason: "source_private_profile" });
         denied.privacyRefused = true;
         throw denied;
       }
+      // A sibling request may have revoked this result during the await.
+      current();
       const failure = validate ? validate(answer.result) : null;
       if (failure) throw refusal(failure.status, operation, failure.body);
       if (answer.result && typeof answer.result === "object") observed.set(answer.result, readAt);
@@ -1024,10 +1142,11 @@ function createLaneRuntime(options) {
       store(cacheKey, entry);
       lastCall = summary(operation, entry, coverage, false);
       return entry;
-    };
-    const task = chain.then(run, run);
-    chain = task.then(() => undefined, () => undefined);
-    return task;
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else active--;
+    }
   }
 
   /**
@@ -1064,6 +1183,7 @@ function createLaneRuntime(options) {
 
   return {
     relayUrl,
+    website,
     previewApiUrl: options.previewApiUrl,
     history,
     observed,
@@ -1226,7 +1346,22 @@ async function handleRequest(request, response, runtime) {
   if (runtime.previewApiUrl && PREVIEW_READS.has(pathname)) {
     return previewRead(response, runtime, url);
   }
+  if (!runtime.relayUrl && pathname !== "/_mcts/provenance" && pathname !== "/auth/me") {
+    sendJson(response, 503, {
+      status: "unavailable", source: "mcts-relay", errorCode: "MCTS_PUBLIC_ENDPOINT_REQUIRED",
+      error: "Configure a public HTTPS MCTS endpoint for this preview",
+    });
+    return;
+  }
   if (pathname === "/health") {
+    if (runtime.website) {
+      try {
+        await runtime.website.ready(AbortSignal.timeout(runtime.timeoutMs));
+        return sendJson(response, 200, { status: "ok", source: "mcts-relay", relay: runtime.relayUrl, lines: { mcts: { healthy: true } } });
+      } catch (error) {
+        return sendJson(response, 503, { status: "unavailable", source: "mcts-relay", errorCode: error.body?.errorCode ?? "RELAY_UNREACHABLE" });
+      }
+    }
     const answer = await healthAnswer(runtime.relayUrl, runtime.timeoutMs);
     sendJson(response, answer.status, answer.body);
     return;
@@ -1351,10 +1486,11 @@ async function handleRequest(request, response, runtime) {
     }
     try {
       const result = await runtime.read(OPERATION.matchDetail, [id], "detail",
-        (value) => projectMatch(value, id).failure ?? null);
-      const projected = projectMatch(result, id);
+        (value) => projectMatch(value, id, !!runtime.website).failure ?? null);
+      const projected = projectMatch(result, id, !!runtime.website);
       const playerId = url.searchParams.get("player");
       const body = projected.native ? await completeNativeDetail(runtime, projected.native, playerId) : projected.body;
+      if (runtime.website && result.access) body.access = result.access;
       const { match, players } = body.matches[0];
       const player = players.find(p => p.player_id > 0 && String(p.player_id) === playerId);
       if (player && !player.private_slot) {
@@ -1424,7 +1560,8 @@ async function handleRequest(request, response, runtime) {
       }
       throw error;
     }
-    sendJson(response, 200, { ...projectPublicProfile(result, id).body, observed_at: runtime.observed.get(result),
+    sendJson(response, 200, { ...projectPublicProfile(result, id).body,
+      ...(runtime.website && result.access ? { access: result.access } : {}), observed_at: runtime.observed.get(result),
       match_metrics: [...runtime.metrics.values()].filter(row => row.player_id === id) });
     return;
   }
@@ -1434,16 +1571,23 @@ async function handleRequest(request, response, runtime) {
 
 /**
  * Build the loopback lane server.
- * Contract: `relayUrl` defaults to `MCTS_RELAY_URL` (then the VPS default) and
+ * Contract: the launcher supplies `websiteApiUrl`. A test-only `relayUrl`
  * is validated at construction; `timeoutMs`, `cacheTtlMs` and `now` exist so the
  * timeout, TTL and clock paths can be asserted without a 15 s wait.
- * I/O types: `options?: {relayUrl?, previewApiUrl?, timeoutMs?, cacheTtlMs?, now?} -> http.Server`
+ * I/O types: `options?: {websiteApiUrl?, relayUrl?, previewApiUrl?, timeoutMs?, cacheTtlMs?, now?} -> http.Server`
  */
 export function createMctsRelayLaneServer(options = {}) {
+  const configured = options.websiteApiUrl ?? options.relayUrl;
+  const relayUrl = configured ? resolveRelayUrl(configured) : null;
+  if (relayUrl && relayUrl !== PUBLIC_API && !["127.0.0.1", "[::1]"].includes(new URL(relayUrl).hostname)) {
+    throw new Error("Use the public PaladinsCat API or an isolated loopback test");
+  }
+  if (relayUrl === PUBLIC_API && !options.websiteApiUrl) throw new Error("Raw relay transport is loopback only");
   const runtime = createLaneRuntime({
-    historyFile: options.historyFile, careerFile: options.careerFile, matchFile: options.matchFile,
-    relayUrl: resolveRelayUrl(options.relayUrl ?? process.env.MCTS_RELAY_URL ?? DEFAULT_RELAY_URL),
-    previewApiUrl: options.previewApiUrl ? resolveRelayUrl(options.previewApiUrl) : null,
+    website: options.websiteApiUrl ? websiteClient(relayUrl) : null,
+    historyFile: relayUrl && options.historyFile, careerFile: options.careerFile, matchFile: options.matchFile,
+    relayUrl,
+    previewApiUrl: options.websiteApiUrl ? relayUrl : options.previewApiUrl ? resolveRelayUrl(options.previewApiUrl) : null,
     timeoutMs: options.timeoutMs ?? RELAY_TIMEOUT_MS,
     cacheTtlMs: options.cacheTtlMs ?? CACHE_TTL_MS,
     now: options.now ?? Date.now,
@@ -1496,25 +1640,18 @@ async function personalSummary(runtime, id, matchId) {
 
 const invokedDirectly = process.argv[1] != null && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
-  let relayUrl;
-  try {
-    relayUrl = resolveRelayUrl(process.env.MCTS_RELAY_URL ?? DEFAULT_RELAY_URL);
-  } catch (error) {
-    console.error(`mcts relay lane: ${error.message}`);
-    process.exit(1);
-  }
   const port = Number(process.env.PORT || DEFAULT_PORT);
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
     console.error(`mcts relay lane: PORT is not a valid port: ${JSON.stringify(process.env.PORT)}`);
     process.exit(1);
   }
   const server = createMctsRelayLaneServer({
-    relayUrl, previewApiUrl: process.env.MCTS_PREVIEW_API_URL,
+    websiteApiUrl: PUBLIC_API,
     historyFile: process.env.MCTS_HISTORY_FILE || ".next-mcts-live/mcts-history.sqlite",
     matchFile: process.env.MCTS_REFERENCE_MATCH_FILE, careerFile: process.env.MCTS_REFERENCE_CAREER_FILE,
   });
   server.listen(port, LOOPBACK, () => {
-    console.log(`MCTS relay lane (relay ${relayUrl}) listening on http://${LOOPBACK}:${port}`);
+    console.log(`MCTS relay lane (website ${PUBLIC_API}) listening on http://${LOOPBACK}:${port}`);
   });
   const stop = () => server.close(() => process.exit(0));
   process.on("SIGINT", stop);

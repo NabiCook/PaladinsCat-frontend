@@ -302,6 +302,8 @@
         const permanent=error.code==='COLD_ARCHIVE_INCOMPLETE'||error.code==='COLD_ARCHIVE_INVALID';
         const copy=error.code==='COLD_ARCHIVE_INCOMPLETE'?message('history.archiveIncomplete','Stored match data is incomplete: the player roster is missing.')
           : error.code==='COLD_ARCHIVE_INVALID'?message('history.archiveInvalid','Stored match data failed validation and cannot be displayed.')
+          : preview && error.status===503 && error.data?.errorCode==='MCTS_PUBLIC_ENDPOINT_REQUIRED'
+            ? message('discovery.players.mctsPreviewDisconnected','The public PaladinsCat API isn’t serving live MCTS data yet.')
           : preview && !error.status ? message('generated.matches.matchDetailsUnavailable','Match details unavailable')
           : message('async.couldNotLoad',error.message);
         if(current()) state(output,copy,permanent?undefined:retry);

@@ -988,6 +988,26 @@ test('pooled KDA includes deathless contributions, ignores dodges and never divi
   assert.match(deathless.textContent, /5 \/ 0 \/ 8— KDA/);
 });
 
+test('preview explains an unconfigured relay and recovers on the same player after retry', async () => {
+  const { app } = previewSpa();
+  app.setResponder(async () => {
+    throw Object.assign(new Error('Unavailable'), { status: 503, data: {
+      errorCode: 'MCTS_PUBLIC_ENDPOINT_REQUIRED', error: 'raw configuration text',
+    } });
+  });
+  app.navigate(previewBase);
+  await settle(7);
+  const page = app.page('player-' + PID + '-overview');
+  assert.match(page.textContent, /public PaladinsCat API.*live MCTS/);
+  assert.doesNotMatch(page.textContent, /raw configuration text|NabiCookTV/);
+  assert.deepEqual(app.requests.map(request => request.input), [previewBase]);
+  app.setResponder(dataResponder({ [previewBase]: markedProfile(), [previewHistory]: [], [previewCareer]: { player_id: Number(PID), champion_stats: [] } }));
+  queryAll(page, 'button').find(button => button.textContent === 'Try again').click();
+  await settle(8);
+  assert.match(app.page('player-' + PID + '-overview').textContent, /NabiCookTV/);
+  assert.equal(app.requests.filter(request => request.input === previewBase).length, 2);
+});
+
 test('only a transient identity refusal is retried once and the returned identity must still match', async () => {
   const failure = Object.assign(new Error('Relay refused profile'), { status: 502, data: {
     error: 'player mismatch', errorCode: 'RELAY_OPERATION_FAILED', operation: 'mcts.player.profile',

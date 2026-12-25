@@ -248,6 +248,18 @@ test('mismatched facts, unsafe masks, provider grants or malformed statistics ca
   }
 });
 
+test('missing preview source explains the connection issue and keeps the same match on retry', async () => {
+  const error = Object.assign(new Error('Unavailable'), { status: 503, data: { errorCode: 'MCTS_PUBLIC_ENDPOINT_REQUIRED' } });
+  let count = 0;
+  const { host, requests, rendered } = await visit({ response: () => count++ ? matchData() : error });
+  assert.equal(rendered.length, 0);
+  assert.ok(host.byText('The public PaladinsCat API isn’t serving live MCTS data yet.'));
+  host.byText('Try again').events.click();
+  await setImmediate();
+  assert.equal(rendered.length, 1);
+  assert.deepEqual(requests.map(r => r.endpoint), [url + '?source=mcts&player=42', url + '?source=mcts&player=42']);
+});
+
 test('502 summary requires marked history matching both requested IDs and can retry the same full endpoint', async () => {
   const unavailable = row => Object.assign(new Error('Unavailable'), { status: 502, data: { summary: row } });
   let count = 0;

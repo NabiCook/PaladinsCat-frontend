@@ -260,6 +260,37 @@ test("the relay url is normalised for the operation call", () => {
   assert.equal(resolveRelayUrl(" http://127.0.0.1:3015/ "), "http://127.0.0.1:3015");
 });
 
+test("only public HTTPS or explicit loopback can be used for preview traffic", () => {
+  for (const url of ["http://paladinscat.com", "https://100.70.0.1:3015", "https://10.1.2.3",
+    "https://relay.example.ts.net.", "https://[fd00::1]", "https://user:pass@example.org"]) {
+    assert.throws(() => resolveRelayUrl(url), /MCTS_RELAY_URL/);
+    assert.throws(() => createMctsRelayLaneServer({ relayUrl: "http://127.0.0.1", previewApiUrl: url }), /MCTS_RELAY_URL/);
+  }
+  assert.equal(resolveRelayUrl("https://paladinscat.com/api/"), "https://paladinscat.com/api");
+});
+
+test("missing public origin fails immediately without a fallback", async () => {
+  const { base } = await startLane("");
+  for (const path of ["/health", "/players/123", "/matches/123"]) {
+    const { status, body } = await request(base, path);
+    assert.equal(status, 503);
+    assert.equal(body.errorCode, "MCTS_PUBLIC_ENDPOINT_REQUIRED");
+  }
+  assert.equal((await request(base, "/auth/me")).status, 401);
+});
+
+test("a redirect cannot switch the relay origin or forward its POST", async () => {
+  const other = await startStubRelay(relayAnswering(profilePayload()));
+  const stub = await startStubRelay((call, response) => {
+    response.writeHead(307, { location: other.url + call.path });
+    response.end();
+  });
+  const { base } = await startLane(stub.url);
+  assert.equal((await request(base, "/health")).status, 503);
+  assert.equal((await request(base, "/players/" + PLAYER_ID)).status, 504);
+  assert.equal(other.calls.length, 0);
+});
+
 test("health reflects the relay's mcts state and active identities", async () => {
   const relayHealth = {
     status: "ok",
@@ -733,6 +764,132 @@ test("the cache expires after its ttl", async () => {
   clock += CACHE_TTL_MS + 1;
   await request(base, `/players/${PLAYER_ID}`);
   assert.equal(stub.calls.length, 2);
+});
+
+test("public preview uses only website GET routes, with verified native names and no RPC", async () => {
+  const marks = { source: "mcts", stats_eligible: false, authoritative: false };
+  const detail = nativeMatch(), roster = detail.matches[0];
+  roster.players.forEach((row, i) => { if (row.player_id) row.player_name = "Public" + i; });
+  roster.fact.players = structuredClone(roster.players);
+  const profile = "/api/players/" + PLAYER_ID;
+  const api = await startStubRelay((call, response) => {
+    const path = call.path.split("?")[0];
+    const routes = {
+      "/api/players/overview": { source: "mcts", healthy: true },
+      [profile]: { ...marks, ...profilePayload(), access: { remaining: 8 } },
+      [profile + "/matches"]: historyPayload().map(row => ({ ...marks, ...row })),
+      [profile + "/champions"]: careerPayload(),
+      [profile + "/loadouts"]: { ...marks, player: { id: PLAYER_ID }, loadout_count: 0, loadouts: [] },
+      ["/api/matches/" + MATCH_ID]: { ...detail, ...marks, access: { remaining: 5 } },
+    };
+    send(response, routes[path] ? 200 : 404, routes[path] ?? {});
+  });
+  const { base } = await startLane(null, { websiteApiUrl: api.url + "/api", historyFile: ":memory:" });
+  const player = "/players/" + PLAYER_ID;
+  const identity = await request(base, player);
+  assert.equal(identity.status, 200);
+  assert.equal(identity.body.player.name, "relayName");
+  assert.equal(identity.body.access.remaining, 8);
+  const [history, career, decks, game] = await Promise.all(
+    [player + "/matches", player + "/mcts-profile", player + "/loadouts", "/matches/" + MATCH_ID + "?player=" + PLAYER_ID].map(p => request(base, p)));
+  assert.deepEqual([history.status, career.status, decks.status, game.status], [200, 200, 200, 200]);
+  assert.equal(history.body[0].source, "mcts");
+  assert.equal(career.body.champion_stats[0].queue_id, 486);
+  assert.equal(game.body.access.remaining, 5);
+  assert.equal(game.body.matches[0].players[0].player_name, "Public0");
+  assert.deepEqual(game.body.matches[0].players, game.body.matches[0].fact.players);
+  assert.equal(api.calls.length, 6);
+  for (const c of api.calls) {
+    assert.equal(c.method, "GET");
+    assert.ok(c.path.startsWith("/api/"));
+    assert.ok(c.path.endsWith("?source=mcts&live=1"));
+    assert.equal(c.headers.cookie, undefined);
+    assert.equal(c.headers.authorization, undefined);
+  }
+});
+
+test("ordinary website responses cannot be used as live MCTS or trigger ordinary match recovery", async () => {
+  const old = await startStubRelay((_, res) => send(res, 200, { ranked: [] }));
+  const { base } = await startLane(null, { websiteApiUrl: old.url + "/api" });
+  assert.equal((await request(base, "/matches/" + MATCH_ID)).body.errorCode, "MCTS_PUBLIC_ENDPOINT_REQUIRED");
+  assert.deepEqual(old.calls.map(c => c.path), ["/api/players/overview?source=mcts&live=1"]);
+  const mixed = await startStubRelay((c, res) => send(res, 200, c.path.includes("overview")
+    ? { source: "mcts", healthy: true } : { ...profilePayload(), source: "direct" }));
+  const lane = await startLane(null, { websiteApiUrl: mixed.url + "/api" });
+  assert.equal((await request(lane.base, "/players/" + PLAYER_ID)).status, 503);
+  assert.equal((await request(lane.base, "/_mcts/provenance")).body.operation, null);
+});
+
+test("a cold overview overlaps history and career after identity, with a two-request bound", async () => {
+  let active = 0, peak = 0;
+  const stub = await startStubRelay((call, response) => {
+    const { operation } = call.body;
+    const payload = {
+      "mcts.player.profile": profilePayload, "mcts.player.matches": historyPayload,
+      "mcts.player.champions": careerPayload, "mcts.match.detail": matchPayload,
+    }[operation]();
+    peak = Math.max(peak, ++active);
+    setTimeout(() => { active--; relayAnswering(payload)(call, response); }, 100);
+  });
+  const { base } = await startLane(stub.url, { historyFile: ":memory:" });
+  const overview = async () => {
+    const start = performance.now();
+    const profile = await request(base, `/players/${PLAYER_ID}`);
+    assert.equal(profile.status, 200);
+    const answers = await Promise.all(["matches", "mcts-profile"].map(section =>
+      request(base, `/players/${PLAYER_ID}/${section}`)));
+    assert.deepEqual(answers.map(a => a.status), [200, 200]);
+    return Math.round(performance.now() - start);
+  };
+  const cold = await overview();
+  const warm = await overview();
+  console.log("Local overview timing (100 ms fixture)", { cold, warm, peak });
+  assert.equal(stub.calls.length, 3);
+  assert.equal(stub.calls[0].body.operation, "mcts.player.profile");
+  assert.equal(peak, 2);
+});
+
+test("a private career invalidates a simultaneous history read and the previous identity", async () => {
+  let release;
+  const started = Promise.withResolvers();
+  let histories = 0;
+  const stub = await startStubRelay((call, response) => {
+    if (call.body.operation === "mcts.player.profile") return relayAnswering(profilePayload())(call, response);
+    if (call.body.operation === "mcts.player.champions") {
+      return relayRefusing(502, "RELAY_OPERATION_FAILED", "private privacy flag")(call, response);
+    }
+    const answer = () => relayAnswering(historyPayload())(call, response);
+    if (++histories > 1) return answer();
+    release = answer;
+    started.resolve();
+  });
+  const { base } = await startLane(stub.url, { historyFile: ":memory:" });
+  const player = "/players/" + PLAYER_ID;
+  const pending = request(base, player + "/matches");
+  await started.promise;
+  try {
+    const career = await request(base, player + "/mcts-profile");
+    assert.equal(career.body.reason, "source_private_profile");
+  } finally { release(); }
+  assert.equal((await pending).status, 503);
+  assert.equal((await request(base, player + "/matches")).status, 200);
+  assert.equal(histories, 2);
+  assert.equal(stub.calls.filter(c => c.body.operation === "mcts.player.profile").length, 2);
+});
+
+test("a third distinct request waits for a free slot", async () => {
+  let active = 0, peak = 0;
+  const stub = await startStubRelay((call, response) => {
+    peak = Math.max(peak, ++active);
+    setTimeout(() => {
+      active--;
+      relayRefusing(502, "RELAY_OPERATION_FAILED", "read failed")(call, response);
+    }, 40);
+  });
+  const { base } = await startLane(stub.url);
+  const results = await Promise.all([1, 2, 3, 4].map(id => request(base, "/players/" + id)));
+  assert.deepEqual(results.map(r => r.status), [502, 502, 502, 502]);
+  assert.equal(peak, 2);
 });
 
 test("identical concurrent reads coalesce into one relay call", async () => {

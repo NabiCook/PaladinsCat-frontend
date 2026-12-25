@@ -1309,7 +1309,13 @@
       }
       const {raw,player}=await profile(id);if(!ctx.current())return;const playerTitle=player.name||ui('generated.players.player','Player')+' '+id;ctx.main.querySelector('h1').textContent=playerTitle;if(document.querySelector('.dashboard-shell')?.dataset.view===view)document.title=playerTitle+' · PaladinsCat';ctx.body.replaceChildren();if(player.mcts){await renderMctsProfile(ctx,id,raw.mcts,child,url);return;}await profileShell(ctx,id,raw,player,child);if(!ctx.current())return;
       await profileContent(ctx,id,child,url,raw,player);
-    }catch(error){if(ctx.current())failure(ctx.body,error,()=>showProfile(path,match));}finally{if(ctx.current()){shellBody.setAttribute('aria-busy','false');ctx.body.setAttribute('aria-busy','false');}}
+    }catch(error){
+      if(!ctx.current())return;
+      const retry=()=>showProfile(path,match);
+      if(mctsMode()&&error?.status===503&&error.data?.errorCode==='MCTS_PUBLIC_ENDPOINT_REQUIRED'){
+        state(ctx.body,tr('discovery.players.mctsPreviewDisconnected','The public PaladinsCat API isn’t serving live MCTS data yet.'),retry);
+      }else failure(ctx.body,error,retry);
+    }finally{if(ctx.current()){shellBody.setAttribute('aria-busy','false');ctx.body.setAttribute('aria-busy','false');}}
   }
   async function profileContent(ctx,id,child,url,raw,player){
     if(!child) {
