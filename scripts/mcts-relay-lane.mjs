@@ -34,6 +34,7 @@
  *       public/app/discovery-players.js:23, public/app/discovery-archive.js:21-109,
  *       public/app/discovery-browse.js:118-137, public/app/discovery-match-features.js:46-71
  */
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
@@ -56,7 +57,7 @@ const DEFAULT_RELAY_URL = "http://100.121.67.9:3015";
 /** Per relay call: the same ceiling the fixture lane's upstream read uses. */
 export const RELAY_TIMEOUT_MS = 15_000;
 
-/** Memory-only positive cache lifetime; no prefetch, no polling, no retry. */
+/** Memory-only positive cache lifetime; no prefetch or polling. */
 export const CACHE_TTL_MS = 15_000;
 
 /** Bounded cache entry count; the oldest entry is evicted when it is reached. */
@@ -71,6 +72,7 @@ const HISTORY_PAGE_MAX = 50;
 /** The relay's MCTS read operations, exactly as `POST /v1/call` names them. */
 const OPERATION = Object.freeze({
   profile: "mcts.player.profile",
+  batch: "mcts.players.batch",
   loadouts: "mcts.player.loadouts",
   champions: "mcts.player.champions",
   matches: "mcts.player.matches",
@@ -387,6 +389,22 @@ async function callRelay(relayUrl, operation, args, timeoutMs) {
   return { result: envelope.result, requestId: echoed };
 }
 
+// An idle upstream lane can be dropped between the ready check and the
+// first read. Share one reconnect attempt across coalesced requests within
+// the original time budget. Source refusals and timeouts are final.
+async function readWithRecovery(relayUrl, operation, args, timeoutMs) {
+  const start = performance.now();
+  try {
+    return await callRelay(relayUrl, operation, args, timeoutMs);
+  } catch (error) {
+    const remaining = Math.floor(timeoutMs - (performance.now() - start));
+    if (remaining < 1 || error.status !== 503 || error.body?.relayStatus !== 503 ||
+        error.body?.errorCode !== "RELAY_NOT_READY" || error.privacyRefused || error.publicMiss ||
+        error.body.error !== "MCTS lane is not serving this read") throw error;
+    return callRelay(relayUrl, operation, args, remaining);
+  }
+}
+
 /**
  * Validate one route id before any relay call.
  * Contract: a non-matching segment throws a `400` naming the offending value
@@ -699,12 +717,13 @@ function matchUnprojectable(reason, detail) {
  *       fallback.rs:220-222 (the vendored fallback omits them)
  * I/O types: `envelope: object, matchId: number -> string | null`
  */
-function scoreboardGap(envelope, matchId) {
+function scoreboardGap(envelope, matchId, native) {
   const match = envelope?.match;
   if (!match || typeof match !== "object") return "match";
   const matchIdValue = match.match_id ?? match.id;
   if (!ROUTE_ID.test(String(matchIdValue ?? "")) || Number(matchIdValue) !== matchId) return "match.match_id";
   for (const field of ["map", "region", "queue_name"]) {
+    if (native && match[field] === null) continue;
     if (typeof match[field] !== "string" || !match[field].trim()) return `match.${field}`;
   }
   if (!Array.isArray(envelope.players) || envelope.players.length !== 10) return "players";
@@ -721,6 +740,7 @@ function scoreboardGap(envelope, matchId) {
     forces[player.task_force] += 1;
   }
   if (forces[1] !== 5 || forces[2] !== 5) return "players[].task_force";
+  if (native && envelope.bans === null) return null;
   if (!Array.isArray(envelope.bans)) return "bans";
   for (const ban of envelope.bans) {
     if (!ban || typeof ban !== "object") return "bans";
@@ -732,6 +752,91 @@ function scoreboardGap(envelope, matchId) {
   return null;
 }
 
+// The native match call contains slot identities and builds. Public names
+// require a separate, privacy-checked read. Never request a masked slot.
+function nativeRoster(result) {
+  const detail = result.matches[0];
+  const { match, players, fact, dataStatus } = detail;
+  for (const part of [result, detail, match, fact, ...players]) {
+    checkMarkers(part);
+    if (part.source !== "mcts" || part.stats_eligible !== false || restricted(part)) throw new Error("Invalid native source");
+  }
+  checkMarkers(dataStatus);
+  if (result.count !== 1 || dataStatus.source !== "mcts" || dataStatus.status !== "partial" ||
+      detail.bans !== null || fact.bans !== null || !isDeepStrictEqual(fact.match, match) ||
+      !isDeepStrictEqual(fact.players, players)) throw new Error("Invalid native detail mirror");
+  integer(match.queue_id, 1);
+  if (![1, 2].includes(match.winning_task_force)) throw new Error("Invalid native winner");
+  players.forEach((row, index) => {
+    if (row.roster_slot !== index + 1 || row.match_id !== match.match_id ||
+        (row.player_id !== 0 && row.player_name !== null) ||
+        row.win_status !== (row.task_force === match.winning_task_force ? "Winner" : "Loser")) {
+      throw new Error("Invalid native slot");
+    }
+    integer(row.champion_id, 1);
+    for (const stat of ["kills", "deaths", "assists"]) integer(row[stat]);
+  });
+  return detail;
+}
+
+function batchGap(value, ids) {
+  try {
+    checkMarkers(value);
+    if (value.source !== "mcts" || value.stats_eligible !== false || restricted(value) ||
+        value.requested !== ids.length || !Array.isArray(value.results) || value.results.length !== ids.length ||
+        value.results.some((entry, i) => entry?.id !== ids[i])) throw new Error("Invalid batch roster");
+  } catch (error) {
+    return malformed(error.message);
+  }
+  return null;
+}
+
+async function namedRoster(runtime, players) {
+  const ids = players.map(p => p.player_id).filter(id => id > 0);
+  const names = new Map();
+  if (ids.length) {
+    const batch = await runtime.read(OPERATION.batch, [ids], "profiles", value => batchGap(value, ids)).catch(() => null);
+    for (const entry of batch?.results ?? []) {
+      if (entry.status !== "ok" || entry.reason != null || restricted(entry) ||
+          entry.source !== "mcts" || entry.stats_eligible !== false || entry.authoritative !== false ||
+          entry.profile?.source !== "mcts" || entry.profile.stats_eligible !== false) continue;
+      const projected = projectPublicProfile(entry.profile, entry.id);
+      if (projected.body) names.set(entry.id, projected.body.player.name);
+    }
+  }
+  return players.map(row => {
+    if (!row.player_id) return row;
+    const name = names.get(row.player_id);
+    if (name) return { ...row, player_name: name };
+    const masked = { ...row, player_id: 0, player_name: "Private", private_slot: row.roster_slot, party_id: null };
+    for (const key of ["cards", "talents", "items"]) {
+      masked[key] = row[key]?.map(item => ({ ...item, player_id: 0 }));
+    }
+    return masked;
+  });
+}
+
+async function completeNativeDetail(runtime, detail, requested) {
+  const players = await namedRoster(runtime, detail.players);
+  const match = { ...detail.match };
+  const id = match.match_id;
+  const focus = requested ?? runtime.history?.observedPlayer(id);
+  const player = players.find(row => row.player_id && (focus == null || String(row.player_id) === String(focus)));
+  if (player && (match.duration_seconds == null || match.entry_datetime == null)) {
+    const pid = player.player_id;
+    const history = await historyAnswer(runtime, pid, new URLSearchParams()).catch(() => null);
+    const recent = history && runtime.window(OPERATION.matches, [pid]);
+    const owns = row => Number(row.match_id) === id && Number(row.player_id) === pid;
+    const row = recent && (recent.find(owns) ?? runtime.history?.older(pid, recent).find(owns));
+    if (row && !row.dodged && row.queue_id === match.queue_id &&
+        ["champion_id", "task_force", "kills", "deaths", "assists", "win_status"].every(key => row[key] === player[key])) {
+      match.duration_seconds ??= row.duration_seconds;
+      match.entry_datetime ??= row.entry_datetime;
+    }
+  }
+  return normalizeDetail({ ...detail, match, players }, id);
+}
+
 /**
  * Project a single MCTS detail into the SPA's full fact mirror.
  * refs: public/app/discovery-match-features.js:46-71 (`raw.matches[0]`)
@@ -739,17 +844,19 @@ function scoreboardGap(envelope, matchId) {
  */
 function projectMatch(result, matchId) {
   let envelope;
+  const native = result?.matches?.[0]?.dataStatus?.reason === "native_match_rows";
   try {
     checkMarkers(result);
     if (result.matches && result.matches.length !== 1) throw new Error("Ambiguous detail");
-    envelope = matchEnvelopeFromPayload(result);
+    envelope = native ? nativeRoster(result) : matchEnvelopeFromPayload(result);
   } catch (error) {
     return { failure: matchUnprojectable("match", error.message) };
   }
-  const gap = scoreboardGap(envelope, matchId);
+  const gap = scoreboardGap(envelope, matchId, native);
   if (gap) return { failure: matchUnprojectable(gap) };
   try {
-    return { body: normalizeDetail(envelope, matchId) };
+    const body = normalizeDetail(envelope, matchId, { pendingNames: native });
+    return { body, native: native ? envelope : null };
   } catch (error) {
     return { failure: matchUnprojectable("match", error.message) };
   }
@@ -880,7 +987,7 @@ function createLaneRuntime(options) {
       const readAt = new Date(now()).toISOString();
       let answer;
       try {
-        answer = await callRelay(relayUrl, operation, args, timeoutMs);
+        answer = await readWithRecovery(relayUrl, operation, args, timeoutMs);
       } catch (error) {
         if (error.privacyRefused || error.publicMiss) {
           if (operation.startsWith("mcts.player.")) history?.purge(args[0]);
@@ -1245,8 +1352,9 @@ async function handleRequest(request, response, runtime) {
     try {
       const result = await runtime.read(OPERATION.matchDetail, [id], "detail",
         (value) => projectMatch(value, id).failure ?? null);
-      const { body } = projectMatch(result, id);
+      const projected = projectMatch(result, id);
       const playerId = url.searchParams.get("player");
+      const body = projected.native ? await completeNativeDetail(runtime, projected.native, playerId) : projected.body;
       const { match, players } = body.matches[0];
       const player = players.find(p => p.player_id > 0 && String(p.player_id) === playerId);
       if (player && !player.private_slot) {

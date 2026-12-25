@@ -152,7 +152,8 @@ function builds(row, matchId) {
 
 // Select fields at the trust boundary. The fact mirror uses exactly the same
 // objects as the scoreboard, including the slot identity of every masked player.
-export function normalizeDetail(envelope, matchId) {
+export function normalizeDetail(envelope, matchId, { pendingNames = false } = {}) {
+  const native = envelope.dataStatus?.reason === "native_match_rows";
   checkMarkers(envelope);
   const h = envelope.match;
   checkMarkers(h);
@@ -171,7 +172,7 @@ export function normalizeDetail(envelope, matchId) {
     if ((row.roster_slot ?? slot) !== slot || (row.match_id ?? matchId) !== matchId) throw new Error("Mixed roster");
     const masked = row.player_id === 0;
     if (masked ? row.private_slot !== slot || row.player_name !== "Private"
-      : !label(row.player_name) || row.private_slot != null || restricted(row)) throw new Error("Invalid identity");
+      : (!(native && pendingNames && row.player_name === null) && !label(row.player_name)) || row.private_slot != null || restricted(row)) throw new Error("Invalid identity");
     const champion = nullable(row.champion_id);
     const player = { ...DATA_STATUS, ...builds(row, matchId), match_id: matchId, roster_slot: slot,
       private_slot: masked ? slot : null, player_id: integer(row.player_id), player_name: row.player_name,
@@ -202,9 +203,10 @@ export function normalizeDetail(envelope, matchId) {
     badge++;
     for (const member of members) member.party = badge;
   }
-  const bans = envelope.bans.map(b => ({ match_id: matchId, ban_slot: b.ban_slot,
+  const bans = native && envelope.bans === null ? null : envelope.bans.map(b => ({ match_id: matchId, ban_slot: b.ban_slot,
     champion_id: b.champion_id, champion_name: b.champion_name }));
-  if (new Set(bans.map(b => b.ban_slot)).size !== bans.length) throw new Error("Duplicate ban slot");
+  if (bans && new Set(bans.map(b => b.ban_slot)).size !== bans.length) throw new Error("Duplicate ban slot");
   const fact = { ...DATA_STATUS, match, players, bans };
-  return { ...DATA_STATUS, count: 1, matches: [{ ...fact, fact }], dataStatus: { ...DATA_STATUS } };
+  const dataStatus = native ? { ...DATA_STATUS, status: "partial", reason: "native_match_rows" } : { ...DATA_STATUS };
+  return { ...DATA_STATUS, count: 1, matches: [{ ...fact, fact }], dataStatus };
 }

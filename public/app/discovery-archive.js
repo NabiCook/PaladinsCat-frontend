@@ -191,9 +191,10 @@
       }
     });
     if (forces[1] !== 5 || forces[2] !== 5) throw new Error('MCTS match roster is not a balanced 5v5');
-    if (!Array.isArray(item.bans)) throw new Error('MCTS match bans array missing');
+    const unavailable = raw.dataStatus?.reason === 'native_match_rows' && raw.dataStatus.status === 'partial' && item.bans === null;
+    if (!unavailable && !Array.isArray(item.bans)) throw new Error('MCTS match bans array missing');
     const banSlots = new Set();
-    for (const ban of item.bans) {
+    for (const ban of item.bans ?? []) {
       if (!ban || typeof ban !== 'object' || Array.isArray(ban)) throw new Error('MCTS match ban invalid');
       if (!publicDecimal(ban.match_id) || String(ban.match_id) !== String(matchId)) throw new Error('MCTS match ban match identity mismatch');
       if (!Number.isInteger(ban.ban_slot) || ban.ban_slot < 1 || banSlots.has(ban.ban_slot)) throw new Error('MCTS match ban slot invalid');

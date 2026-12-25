@@ -137,6 +137,22 @@ test('MCTS full detail keeps both private slots, unknown metrics, zero and team 
   assert.equal(clipboard[0], 'http://localhost' + url + '?player=42');
 });
 
+test('native 5v5 keeps both teams and totals without guessing map artwork or bans', async () => {
+  const response = matchData();
+  response.dataStatus = { ...marks, reason: 'native_match_rows', status: 'partial' };
+  const item = response.matches[0];
+  item.match.map = item.fact.match.map = null;
+  item.bans = item.fact.bans = null;
+  const { rendered } = await visit({ response });
+  assert.equal(rendered.length, 1);
+  assert.equal((rendered[0].match(/class="player-row grid-row"/g) || []).length, 10);
+  assert.match(rendered[0], /team-total/);
+  assert.match(rendered[0], /unknownMap/);
+  assert.doesNotMatch(rendered[0], /scoreboard-map|score-bans/);
+  delete response.dataStatus;
+  assert.equal((await visit({ response })).rendered.length, 0);
+});
+
 test('detail uses verified access tiers, static descriptions, and no secondary ranked API reads', async () => {
   for (const [identity, verified] of [[{ id: 3 }, false], [{ user: { id: 3, linked_player_id: 42 } }, true]]) {
     const { host, requests, rendered } = await visit({ identity });

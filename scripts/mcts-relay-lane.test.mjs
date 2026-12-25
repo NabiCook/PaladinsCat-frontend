@@ -574,6 +574,88 @@ test("the match route projects the relay detail into the shell envelope", async 
   assert.equal(stub.calls.at(-1).body.operation, "mcts.match.detail");
 });
 
+function nativeMatch() {
+  const marks = { source: "mcts", stats_eligible: false };
+  const { match, players } = matchPayload();
+  Object.assign(match, marks, { duration_seconds: null, map: null, region: null, queue_name: null, entry_datetime: null });
+  players.forEach((row, i) => Object.assign(row, marks, {
+    roster_slot: i + 1, match_id: MATCH_ID, player_name: null, private_slot: null, party_id: 19,
+  }));
+  Object.assign(players[9], { player_name: "Private", player_id: 0, private_slot: 10, party_id: null });
+  const fact = { ...marks, match, players, bans: null };
+  const dataStatus = { source: "mcts", reason: "native_match_rows", status: "partial" };
+  return { ...marks, count: 1, matches: [{ ...fact, fact: structuredClone(fact), dataStatus }] };
+}
+
+function nativeStub(wrongHistory = false) {
+  return startStubRelay((call, response) => {
+    const { operation, args } = call.body;
+    const marks = { source: "mcts", stats_eligible: false, authoritative: false };
+    let result;
+    if (operation === "mcts.match.detail") result = nativeMatch();
+    if (operation === "mcts.players.batch") {
+      const [ids] = args;
+      result = { ...marks, requested: ids.length, results: ids.map((id, i) => ({
+        ...marks, id, status: i === 2 ? "error" : "ok",
+        profile: { ...marks, player: { id: i === 3 ? 9999 : id, name: "Public" + i, private: i === 1 } },
+      })) };
+    }
+    if (operation === "mcts.player.matches") result = [historyRow(0, {
+      player_id: args[0], match_id: MATCH_ID, deaths: 2, assists: wrongHistory ? 9 : 6,
+    })];
+    relayAnswering(result)(call, response);
+  });
+}
+
+test("native scoreboard joins only verified names and matching history without filling unknown metadata", async () => {
+  const stub = await nativeStub();
+  const { base } = await startLane(stub.url);
+  const { status, body } = await request(base, `/matches/${MATCH_ID}?player=9000`);
+  assert.equal(status, 200, JSON.stringify(body.error));
+  const { match, players, bans, fact } = body.matches[0];
+  assert.equal(match.duration_seconds, 600);
+  assert.equal(match.map, null);
+  assert.equal(bans, null);
+  assert.equal(body.dataStatus.reason, "native_match_rows");
+  assert.equal(players.length, 10);
+  assert.equal(players[0].player_name, "Public0");
+  assert.equal(players[0].kda, 1.5);
+  assert.equal(players[0].damage_per_minute, 200);
+  assert.deepEqual(players, fact.players);
+  assert.deepEqual(stub.calls[1].body.args, [Array.from({ length: 9 }, (_, i) => 9000 + i)]);
+  for (const i of [1, 2, 3, 9]) {
+    assert.equal(players[i].player_id, 0);
+    assert.equal(players[i].party_id, null);
+    assert.equal(players[i].private_slot, i + 1);
+    assert.equal(players[i].player_name, "Private");
+  }
+});
+
+test("a foreign history clock cannot fill a native scoreboard", async () => {
+  const stub = await nativeStub(true);
+  const { base } = await startLane(stub.url);
+  const { body } = await request(base, `/matches/${MATCH_ID}?player=9000`);
+  assert.equal(body.matches[0].match.duration_seconds, null);
+  assert.equal(body.matches[0].players[0].damage_per_minute, null);
+});
+
+test("invalid native ownership, mirror or team is refused before requesting profiles", async () => {
+  for (const tamper of [
+    detail => { detail.fact.players[0].kills++; },
+    detail => { detail.match.stats_eligible = true; },
+    detail => { detail.players[0].task_force = detail.fact.players[0].task_force = 2; },
+    detail => { detail.players[0].player_name = detail.fact.players[0].player_name = "Injected"; },
+    detail => { delete detail.dataStatus; },
+  ]) {
+    const result = nativeMatch();
+    tamper(result.matches[0]);
+    const stub = await startStubRelay(relayAnswering(result));
+    const { base } = await startLane(stub.url);
+    assert.equal((await request(base, `/matches/${MATCH_ID}`)).status, 502);
+    assert.equal(stub.calls.length, 1);
+  }
+});
+
 test("an unprojectable match names the missing header field", async () => {
   const payload = matchPayload();
   delete payload.match.map;
@@ -772,6 +854,21 @@ test("a relay RELAY_NOT_READY becomes a 503 naming the operation", async () => {
   assert.equal(status, 503);
   assert.equal(body.errorCode, "RELAY_NOT_READY");
   assert.equal(body.operation, "mcts.player.matches");
+});
+
+test("an idle lane gets one shared reconnect read and a persistent outage stays visible", async () => {
+  for (const recover of [true, false]) {
+    const unavailable = relayRefusing(503, "RELAY_NOT_READY", "MCTS lane is not serving this read");
+    const serve = relayAnswering(historyPayload());
+    const stub = await startStubRelay((call, res) =>
+      (recover && stub.calls.length === 2 ? serve : unavailable)(call, res));
+    const { base } = await startLane(stub.url);
+    const read = () => request(base, `/players/${PLAYER_ID}/matches`);
+    const answers = await Promise.all([read(), read()]);
+    assert.deepEqual(answers.map(answer => answer.status), recover ? [200, 200] : [503, 503]);
+    assert.equal(stub.calls.length, 2);
+    assert.notEqual(stub.calls[0].body.requestId, stub.calls[1].body.requestId);
+  }
 });
 
 test("an unrecognised relay error code is a 502, never a 200", async () => {
