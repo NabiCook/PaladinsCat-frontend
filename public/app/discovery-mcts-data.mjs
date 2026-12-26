@@ -1,3 +1,4 @@
+// rust-exception: rung 4. This browser module selects fields consumed by the existing JavaScript scoreboard.
 // Shared by the website and the local relay preview. Only game reference tables
 // enter this factory. No Node dependencies, sessions, captures or network I/O.
 export const DATA_STATUS = Object.freeze({
@@ -335,6 +336,10 @@ export function createMctsProjection({champions, cards, talents, items}) {
         task_force: row.task_force, party_id: masked ? null : nullable(row.party_id), party: 0,
         win_status: winner == null ? null : winner === row.task_force ? "Winner" : "Loser" };
       for (const field of counters) player[field] = nullable(row[field]);
+      // These public columns are optional on the original native detail.
+      for (const field of ["level","mastery_level","kills_first_blood","kills_double","kills_triple","kills_quadra","kills_penta"]) {
+        if (row[field] != null && !(masked && (field === "level" || field === "mastery_level"))) player[field] = integer(row[field]);
+      }
       // scoreboard.rs names these two output fields differently from the dictionary.
       player.killing_spree_max ??= nullable(row.killing_spree);
       player.damage_structure ??= nullable(row.structure_damage);

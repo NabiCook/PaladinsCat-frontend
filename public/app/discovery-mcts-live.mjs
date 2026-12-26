@@ -1,3 +1,4 @@
+// rust-exception: rung 4. This browser module binds public Rust response fields to the existing dashboard renderer.
 import { createMctsProjection, checkMarkers, restricted, integer, utc } from "./discovery-mcts-data.mjs?v=1";
 
 // Keep the existing website session, resource grants and request cancellation.
@@ -47,16 +48,30 @@ async function scoreboard(archive, get, raw, id, focus, data) {
   // A missing or expired history window still permits the full native scoreboard.
   if (player && (match.duration_seconds == null || match.entry_datetime == null)) {
     const pid = player.player_id;
-    const rows = await get("/players/" + pid + "/matches" + source, 2500)
+    const rows = await get("/players/" + pid + "/matches" + source + "&labels=1", 2500)
       .then(body => history(archive, body, pid)).catch(() => []);
     const event = rows.find(row => row.match_id === id && !row.dodged && row.queue_id === match.queue_id &&
       ["champion_id", "task_force", "kills", "deaths", "assists", "win_status"].every(key => row[key] === player[key]));
     if (event) {
       match.duration_seconds ??= event.duration_seconds;
       match.entry_datetime ??= event.entry_datetime;
+      match.map ??= event.map;
+      match.region ??= event.region;
     }
   }
-  return data.normalizeDetail({ ...item, match }, id);
+  // The public API validates slot ownership. Only canonical champion names
+  // are eligible for the native draft strip. Missing evidence stays null.
+  const used = new Set();
+  const draft = Array.isArray(item.draft) && item.draft.length > 0 && item.draft.length <= 8
+    ? item.draft.map(slot => {
+      if (slot?.match_id !== id || !Number.isSafeInteger(slot.ban_slot) || slot.ban_slot < 1 ||
+          slot.ban_slot > 8 || used.has(slot.ban_slot) || !Number.isSafeInteger(slot.champion_id) ||
+          slot.champion_id <= 0 || restricted(slot)) return null;
+      used.add(slot.ban_slot);
+      const name = data.championName(slot.champion_id);
+      return name ? {match_id:id, ban_slot:slot.ban_slot, champion_id:slot.champion_id, champion_name:name} : null;
+    }) : null;
+  return data.normalizeDetail({ ...item, match, bans: draft?.every(Boolean) ? draft : null }, id);
 }
 
 export async function websiteRead(get, path, archive = window.DiscoveryArchive) {
@@ -72,7 +87,7 @@ export async function websiteRead(get, path, archive = window.DiscoveryArchive) 
     for (const key of ["limit", "offset"]) {
       if (params.has(key)) target += "&" + key + "=" + integer(Number(params.get(key)), key === "limit" ? 1 : 0);
     }
-    return history(archive, await get(target), id);
+    return history(archive, await get(target + "&labels=1"), id);
   }
   const [raw, data] = await Promise.all([get(target), kind === "profile" ? null : projection(kind !== "mcts-profile")]);
   if (!marked(raw) || restricted(raw)) throw new Error("Invalid live MCTS source");

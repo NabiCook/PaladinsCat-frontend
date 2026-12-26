@@ -965,6 +965,48 @@ test('MCTS reuses the account, ranked and trend components, with exact queue tot
   assert.deepEqual(app.requests.map(request => request.input), [previewBase, previewHistory, previewCareer]);
 });
 
+test('live overview keeps current and peak tiers distinct from career and excludes custom results from totals', async () => {
+  const profile = markedProfile();
+  Object.assign(profile.player, { region: 'North America', platform: 'Steam · Epic Games',
+    total_xp: 204414585, kbm_tier: 19, kbm_peak_tier: 25, kbm_points: 92,
+    kbm_wins: 453, kbm_losses: 443, kbm_rank: 141, kbm_dodges: 4 });
+  const history = [{...previewRows[0], map: 'Throne', stats_kept: false}, previewRows[1]];
+  const {app} = previewSpa({[previewBase]:profile,[previewHistory]:history,[previewMatches]:history});
+  app.navigate(previewBase);
+  await settle(8);
+  const page = app.page('player-' + PID + '-overview');
+  const card = queryOne(page,'.players-profile-account');
+  assert.match(card.textContent,/North America/);
+  assert.match(card.textContent,/Steam · Epic Games/);
+  assert.deepEqual(valuesOf(card).slice(0,4),['8','2','4','5.00']);
+  const rank = queryOne(page,'.players-profile-ranked');
+  for(const token of ['Platinum II','Diamond I','92 TP','#141','453','443']) assert.ok(rank.textContent.includes(token),token);
+  app.navigate(previewBase+'/matches');
+  await settle(8);
+  const matches = app.page('player-' + PID + '-matches');
+  assert.match(matches.textContent,/Throne/);
+});
+
+test('the website keeps zero TP distinct from an absent tier and limits the mastery label only', async () => {
+  const profile = markedProfile();
+  Object.assign(profile.player,{kbm_tier:25,kbm_points:0});
+  profile.champion_mastery=[{champion_id:2479,level:1117,xp:1093075772}];
+  const career={player_id:Number(PID),champion_stats:[
+    {champion_id:2479,queue_id:424,wins:1,losses:0,kills:8,deaths:2,assists:4}
+  ]};
+  const {app}=previewSpa({[previewBase]:profile,[previewHistory]:previewRows,[previewCareer]:career});
+  app.navigate(previewBase);
+  await settle(8);
+  const rank=queryOne(app.page('player-'+PID+'-overview'),'.players-profile-ranked');
+  assert.match(rank.textContent,/Diamond I/);
+  assert.match(rank.textContent,/0 TP/);
+  app.navigate(previewBase+'/champions');
+  await settle(8);
+  const table=queryOne(app.page('player-'+PID+'-champions'),'.players-champion-table');
+  assert.match(table.textContent,/999/);
+  assert.ok(table.textContent.replaceAll(',','').includes('1093075772'));
+});
+
 test('pooled KDA includes deathless contributions, ignores dodges and never divides by an invented death', async () => {
   const history = [
     historyEntry(1, { kills: 5, deaths: 0, assists: 8 }),

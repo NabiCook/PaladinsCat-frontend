@@ -36,7 +36,14 @@
     const level = player.level != null && Number.isFinite(Number(player.level)) && Number(player.level) >= 0
       ? Number(player.level) : null;
     const avatar = typeof player.avatar === 'string' && player.avatar.trim() ? player.avatar.trim() : null;
-    return { id: String(player.id), name, level, avatar };
+    const identity = { id: String(player.id), name, level, avatar };
+    for (const key of ['region','platform','created_datetime']) {
+      if (typeof player[key] === 'string' && player[key].trim()) identity[key] = player[key].trim();
+    }
+    for (const key of ['total_xp','played_seconds','kbm_tier','kbm_peak_tier','kbm_rank','kbm_points','kbm_wins','kbm_losses','kbm_dodges']) {
+      if (nonNegativeInteger(player[key]) && (!key.endsWith('tier') || player[key] <= 27)) identity[key] = player[key];
+    }
+    return identity;
   }
   /** The wrapper history column allowlist (backend validate_history_rows):
    *  any key outside this set is a suspect extra field and is rejected. */
@@ -44,7 +51,7 @@
     'source', 'authoritative', 'stats_eligible', 'player_id', 'match_id',
     'entry_datetime', 'queue_id', 'duration_seconds', 'champion_id',
     'champion_name', 'task_force', 'win_status', 'dodged', 'kills', 'deaths',
-    'assists', 'damage_done', 'healing', 'gold_earned',
+    'assists', 'damage_done', 'healing', 'gold_earned', 'map', 'region', 'stats_kept',
   ]);
   const nonNegativeInteger = value => Number.isSafeInteger(value) && value >= 0;
   /** Structural JSON equality that ignores object key order (the backend
@@ -101,6 +108,10 @@
       if (typeof item.dodged !== 'boolean') throw new Error('MCTS history dodged flag missing');
       for (const field of ['duration_seconds', 'champion_id', 'kills', 'deaths', 'assists', 'damage_done', 'healing', 'gold_earned']) {
         if (item[field] != null && !nonNegativeInteger(item[field])) throw new Error('MCTS history stat invalid');
+      }
+      if (item.stats_kept != null && typeof item.stats_kept !== 'boolean') throw new Error('Invalid stats flag');
+      for (const field of ['map','region']) {
+        if (item[field] != null && (typeof item[field] !== 'string' || !item[field].trim() || item[field].length > 100)) throw new Error('Invalid match label');
       }
       if (item.task_force != null && item.task_force !== 1 && item.task_force !== 2) throw new Error('MCTS history task_force invalid');
       if (item.champion_name != null && (typeof item.champion_name !== 'string' || !item.champion_name.trim())) throw new Error('MCTS history champion name invalid');
