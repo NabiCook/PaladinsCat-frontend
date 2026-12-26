@@ -61,6 +61,7 @@ test('loader has no mount/reset I/O; retry retains source, reset and navigation 
 function profileEnvironment(request) {
   const context = environment(), rendered = [], plots = [], ctx = { body: n('div'), current: () => true, main: n('main') };
   Object.assign(context, { App: { request }, active: value => value.current(), n, button, tr, rows: raw => Array.isArray(raw) ? raw : raw.data || [], paragraph: text => n('p', '', text), state: (host, text) => host.replaceChildren(n('p', '', text)), failure: (host, error, retry) => host.replaceChildren(n('p', '', error.message), button('Retry', retry)), link: (text, href, cls) => Object.assign(n('a', cls, text), { href }), positive: value => /^[1-9]\d*$/.test(String(value)), fmt: value => String(value ?? '—'), num: value => value == null ? null : Number(value), date: value => value, table: (host, labels, values) => { rendered.push(values); host.append(n('table')); }, profileMatchFlags: row => row.performance_tags, profileChampionCell: row => row.champion_name, profileMatchQueue: row => row.queue_id, profileMatchKda: () => '3.5', profileMatchResult: () => 'Win', profileMatchClock: value => String(value), profileMatchMobile: () => n('div'), begin: () => ctx, panel: title => n('section', '', title), trendPlot: (host, series) => plots.push(series) });
+  callback(context, 'public/app/discovery-player-details.js', '  function mctsMode()', '  function mctsKda(', 'mctsMode');
   return { context, ctx, rendered, plots };
 }
 
@@ -98,6 +99,7 @@ test('actual missing-match view never falls back automatically; older control na
   Object.assign(context, { A: { createPage: () => host, open() {}, currentPath: () => route.path, navigate: path => { route.path = path; }, request: async url => { calls.push(url); return { matches: url.startsWith('/archive') ? [{ match: { match_id: 1111111111 }, players: [] }] : [] }; }, getUser: async () => null, setText: (element, text) => { element.textContent = text; } }, el: n, message: (key, fallback) => fallback, heading() {}, loadScoreboard: async () => {}, begin: output => { const value = (tokens.get(output) || 0) + 1; tokens.set(output, value); return value; }, latest: (output, token) => tokens.get(output) === token, state: (output, text) => output.replaceChildren(n('p', '', text)) });
   context.window.DiscoveryMatchFeatures = { prepare: async raw => raw.matches[0], access: () => ({ loadouts: false, fullDetails: false }) };
   context.window.DiscoveryScoreboard = { destroy() {}, withCurrentStoredModeration: async value => value, mount: (target, value) => mounted.push(value) };
+  callback(context, 'public/app/discovery-browse.js', '  function mountScoreboard(', '  async function matchSummary(', 'mountScoreboard');
   const render = callback(context, 'public/app/discovery-browse.js', '  async function matchDetail(', "  A.registerRoute('/matches'", 'matchDetail');
   await render(route.path, ['', '1111111111']); await flush();
   assert.deepEqual(calls, ['/matches/1111111111']); assert.equal(mounted.length, 0);
