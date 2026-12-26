@@ -1260,6 +1260,23 @@ test('unsupported career uses a clearly scoped recent champion table, while priv
   assert.equal(app.requests.filter(req => req.input === previewHistory).length, 1);
 });
 
+test('MCTS card builds count once and other item sets retain source identifiers',async()=>{
+  const data={player:{id:PID},loadouts:[
+    {loadout_id:70,champion_id:2404,type_value_id:17000,cards:[{id:70001,points:5}]},
+    {loadout_id:71,champion_id:2404,type_value_id:17017,cards:[{id:80001}]},
+    {loadout_id:72,champion_id:2592,type_value_id:17000,cards:[{id:33304,points:4}]},
+    {loadout_id:73,type_value_id:17006,cards:[]}
+  ]};
+  const {app}=previewSpa({[previewBase+'/loadouts']:data});
+  app.navigate(previewBase+'/loadouts');
+  await settle(8);
+  const page=app.page('player-'+PID+'-loadouts');
+  assert.match(queryAll(page,'.players-loadout-roster-card').find(el=>el.href.endsWith('/2404')).textContent,/Ash1 saved deck/);
+  const detail=queryAll(page,'details').find(node=>queryOne(node,'table')).textContent;
+  for(const value of ['17006','17017','#80001','#2592','#33304 × 4'])assert.ok(detail.includes(value),value);
+  assert.doesNotMatch(detail,/#70\b/);
+});
+
 test('unassigned MCTS loadout identifiers do not imply empty champion collections', async () => {
   const data = { player: { id: PID }, loadouts: [{ loadout_id: 42, cards: [] }] };
   const { app } = previewSpa({ [previewBase + '/loadouts']: data });

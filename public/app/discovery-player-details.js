@@ -1582,7 +1582,14 @@
       };
     });
     loadouts.sort((a,b)=>(a.sort_order??Infinity)-(b.sort_order??Infinity));
-    return {loadouts,cards};
+    // The public loadout response mixes 17000 card builds with other item sets.
+    // Preserve every record without turning item sets into champion deck counts.
+    const decks=[],other=[];
+    for(const row of loadouts){
+      const cardBuild=row.type_value_id==null||row.type_value_id===17000;
+      (cardBuild&&row.champion_name?decks:other).push(row);
+    }
+    return {loadouts:decks,other,cards};
   }
   function savedDeckTitle(deck) {
     if(deck.loadout_name&&(!mctsMode()||!/^\*+$/.test(deck.loadout_name)))return deck.loadout_name;
@@ -1608,17 +1615,23 @@
     if(data.refresh_error)ctx.body.append(n('p','players-note',data.refresh_error));
     // A native loadout id without a champion, talent or card reference
     // cannot establish an empty collection for any particular champion.
-    const unassigned=relay&&data.loadouts.some(row=>!positive(row.champion_id));
+    const other=relay?data.other:[];
+    const unassigned=other.some(row=>!positive(row.champion_id)&&(row.type_value_id==null||row.type_value_id===17000));
     if(!championId){
-      if(unassigned){
-        const other=data.loadouts.filter(row=>!positive(row.champion_id)),details=n('details','players-section');
-        details.append(n('summary','players-inline-link',tr('mctsProfile.loadoutsUnassigned','MCTS returned loadout IDs without enough information to identify their champions.')+' ('+fmt(other.length)+')'));
-        table(details,[tr('generated.matches.loadout','Loadout'),tr('generated.players.name','Name'),tr('generated.matches.cards','Cards')],
-          other.map(row=>[row.id?'#'+row.id:'—',row.loadout_name||'—',row.card_ids.map((cid,i)=>row.card_names[i]||'#'+cid).join(' · ')||'—']),
+      if(other.length){
+        const details=n('details','players-section');
+        const title=unassigned?tr('mctsProfile.loadoutsUnassigned','MCTS returned loadout IDs without enough information to identify their champions.'):
+          'MCTS · '+tr('generated.players.playerLoadouts','Player loadouts');
+        details.append(n('summary','players-inline-link',title+' ('+fmt(other.length)+')'));
+        table(details,[tr('generated.matches.loadout','Loadout'),tr('generated.players.name','Name'),
+          tr('common.playerChampions.champion','Champion'),'type_value_id','sort_order',tr('generated.matches.items','Items')],
+          other.map(row=>[row.id?'#'+row.id:'—',row.loadout_name&&!/^\*+$/.test(row.loadout_name)?row.loadout_name:'—',
+            row.champion_name||(row.champion_id?'#'+row.champion_id:'—'),String(row.type_value_id??'—'),String(row.sort_order??'—'),
+            row.card_ids.map((cid,i)=>(row.card_names[i]||'#'+cid)+(row.card_levels[i]==null?'':' × '+row.card_levels[i])).join(' · ')||'—']),
           tr('generated.players.playerLoadouts','Player loadouts'));
         ctx.body.append(details);
       }
-      if(relay&&!data.loadouts.length)ctx.body.append(paragraph(tr('mctsProfile.noLoadouts','No loadouts were captured.')));
+      if(relay&&!data.loadouts.length&&!other.length)ctx.body.append(paragraph(tr('mctsProfile.noLoadouts','No loadouts were captured.')));
       const counts=new Map();for(const row of data.loadouts)counts.set(Number(row.champion_id),(counts.get(Number(row.champion_id))||0)+1);
       for(const [role,key] of [['Frontline','common.roles.frontline'],['Damage','common.roles.damage'],['Flank','common.roles.flank'],['Support','common.roles.support']]){
         const section=n('section','players-loadout-role'),grid=n('div','players-loadout-roster');section.append(n('h3','',tr(key,role)),grid);
