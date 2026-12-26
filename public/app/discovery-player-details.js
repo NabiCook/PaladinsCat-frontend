@@ -1458,12 +1458,16 @@
     }
     ctx.body.append(header);
     if(data.refresh_error)ctx.body.append(n('p','players-note',data.refresh_error));
+    // A native loadout id without a champion, talent or card reference
+    // cannot establish an empty collection for any particular champion.
+    const unassigned=relay&&data.loadouts.some(row=>!positive(row.champion_id));
     if(!championId){
+      if(unassigned)ctx.body.append(paragraph(tr('mctsProfile.loadoutsUnassigned','MCTS returned loadout IDs without enough information to identify their champions.')));
       if(relay&&!data.loadouts.length)ctx.body.append(paragraph(tr('mctsProfile.noLoadouts','No loadouts were captured.')));
       const counts=new Map();for(const row of data.loadouts)counts.set(Number(row.champion_id),(counts.get(Number(row.champion_id))||0)+1);
       for(const [role,key] of [['Frontline','common.roles.frontline'],['Damage','common.roles.damage'],['Flank','common.roles.flank'],['Support','common.roles.support']]){
         const section=n('section','players-loadout-role'),grid=n('div','players-loadout-roster');section.append(n('h3','',tr(key,role)),grid);
-        for(const [cid,champion] of reference.ids){if(champion.role!==role)continue;const count=counts.get(cid)||0,item=link('', '/players/'+id+'/loadouts/'+cid,'players-loadout-roster-card');item.append(profileMatchIcon(champion.name),n('strong','',champion.name),n('span','players-meta',count?tr(count===1?'common.count.savedDeckOne':'common.count.savedDeckMany','{count} saved decks',{count:fmt(count)}):tr('generated.players.noSavedDeck','No saved deck')));grid.append(item);}ctx.body.append(section);
+        for(const [cid,champion] of reference.ids){if(champion.role!==role)continue;const count=counts.get(cid)||0,item=link('', '/players/'+id+'/loadouts/'+cid,'players-loadout-roster-card');item.append(profileMatchIcon(champion.name),n('strong','',champion.name),n('span','players-meta',count?tr(count===1?'common.count.savedDeckOne':'common.count.savedDeckMany','{count} saved decks',{count:fmt(count)}):unassigned?'—':tr('generated.players.noSavedDeck','No saved deck')));grid.append(item);}ctx.body.append(section);
       }return;
     }
     const champion=reference.ids.get(Number(championId));if(!champion){ctx.body.append(paragraph(tr('generated.players.thisChampionIsNotInTheCurrentRoster','This champion is not in the current roster.')));return;}
@@ -1492,7 +1496,7 @@
       }
       card.append(head,icons);grid.append(card);
     }
-    if(!entries.length)grid.append(paragraph(tr('generated.players.thisPlayerHasNoSaved','This player has no saved')+' '+champion.name+' '+tr('generated.players.loadouts','loadouts')));ctx.body.append(grid);
+    if(!entries.length)grid.append(paragraph(unassigned?previewUnavailable('loadouts'):tr('generated.players.thisPlayerHasNoSaved','This player has no saved')+' '+champion.name+' '+tr('generated.players.loadouts','loadouts')));ctx.body.append(grid);
   }
 
   async function showLoadout(path,match) {

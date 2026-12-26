@@ -1170,6 +1170,17 @@ test('unsupported career uses a clearly scoped recent champion table, while priv
   assert.equal(app.requests.filter(req => req.input === previewHistory).length, 1);
 });
 
+test('unassigned MCTS loadout identifiers do not imply empty champion collections', async () => {
+  const data = { player: { id: PID }, loadouts: [{ loadout_id: 42, cards: [] }] };
+  const { app } = previewSpa({ [previewBase + '/loadouts']: data });
+  app.navigate(previewBase + '/loadouts');
+  await settle(8);
+  const page = app.page('player-' + PID + '-loadouts');
+  assert.match(page.textContent, /MCTS returned loadout IDs/);
+  assert.doesNotMatch(page.textContent, /No saved deck/);
+  assert.ok(queryAll(page, '.players-loadout-roster-card').length > 50);
+});
+
 test('public preview loadouts resolve catalogue assets, skip missing levels and retain actual zeroes', async () => {
   const loadouts = { player: { id: PID }, loadouts: [{ loadout_id: 41, name: 'Sprint deck', champion_id: 2056, legendary_item_id: 16376,
     cards: [{ id: 11302, level: 4 }, { id: 70001, name: 'Unknown level', level: null, points: null }, { id: 70002, name: 'Zero', points: 0 }] }] };
