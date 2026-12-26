@@ -242,11 +242,26 @@ export function createMctsProjection({champions, cards, talents, items}) {
     const matches = body.matches.map((event, i) => {
       checkOwner(source.career.matches[i], playerId);
       return { match_id: integer(event.match_id, 1), queue_id: integer(event.queue_id, 1),
+        ...(event.champion_id != null && {champion_id: integer(event.champion_id, 1)}),
         entry_datetime: utc(event.entry_datetime) };
     });
     if (new Set(matches.map(row => row.match_id)).size !== matches.length) throw new Error("Repeated career event");
-    // The aggregate carries only a mastery availability status and reason.
+    // The website may attach the mastery rows from the verified profile.
     const mastery = {};
+    const progress = source.career.mastery;
+    if (progress?.available === true && Array.isArray(progress.champions)) {
+      checkOwner(progress, playerId);
+      const unique = new Set();
+      mastery.champions = progress.champions.map(row => {
+        checkOwner(row, playerId);
+        const champion_id = integer(row.champion_id, 1);
+        if (unique.has(champion_id)) throw new Error("Repeated champion progress");
+        unique.add(champion_id);
+        return { champion_id, xp: integer(row.xp), level: integer(row.level),
+          ...(row.played_seconds!=null && {played_seconds:integer(row.played_seconds)}),
+          ...(row.skin_id!=null && {skin_id:integer(row.skin_id,1)}) };
+      });
+    }
     if (label(body.mastery?.status)) mastery.status = body.mastery.status;
     if (label(body.mastery?.reason)) mastery.reason = body.mastery.reason;
     return { ...DATA_STATUS, player_id: playerId, ...(label(body.name) && { name: label(body.name) }),
@@ -274,7 +289,9 @@ export function createMctsProjection({champions, cards, talents, items}) {
       if (owners.size > 1) throw new Error("Loadout champion mismatch");
       const champion = [...owners][0] ?? null;
       return { loadout_id: nullable(row.loadout_id), name: label(row.name), legendary_item_id: talent,
-        champion_id: nullable(champion), champion_name: championName(champion), cards: deck };
+        champion_id: nullable(champion), champion_name: championName(champion), cards: deck,
+        ...(row.type_value_id!=null && {type_value_id:integer(row.type_value_id)}),
+        ...(row.sort_order!=null && {sort_order:integer(row.sort_order)}) };
     });
     return { ...DATA_STATUS, player: { id }, loadouts };
   }
@@ -282,6 +299,26 @@ export function createMctsProjection({champions, cards, talents, items}) {
   const counters = ["kills", "deaths", "assists", "damage_done_physical", "damage_taken", "damage_mitigated",
     "healing", "gold_earned", "objective_assists", "healing_self", "time_in_match", "skin_id", "kills_bot",
     "damage_structure", "killing_spree_max", "multi_kill_max"];
+  function publicSnapshot(row) {
+    const raw = row.profile_snapshot;
+    checkOwner(raw, row.player_id);
+    if (raw.source !== 'mcts' || !positiveInteger(row.player_id) || raw.player_id !== row.player_id ||
+        (raw.champion_id != null && raw.champion_id !== row.champion_id)) throw new Error("Mismatched public snapshot");
+    const out = {source:'mcts', player_id:row.player_id};
+    for (const key of ['level','kbm_rank','kbm_tier','kbm_peak_tier','kbm_wins','kbm_losses','kbm_points','kbm_dodges']) {
+      if (raw[key] == null) continue;
+      const number = integer(raw[key]);
+      if (key.endsWith('tier') && number > 27) throw new Error("Invalid snapshot tier");
+      out[key] = number;
+    }
+    for (const key of ['platform','region','avatar']) if (label(raw[key])) out[key] = label(raw[key]);
+    if (raw.champion_id != null) {
+      out.champion_id = integer(raw.champion_id,1);
+      out.mastery_level = nullable(raw.mastery_level);
+      out.mastery_xp = nullable(raw.mastery_xp);
+    }
+    return out;
+  }
   function builds(row, matchId) {
     for (const key of ["cards","items","talents"]) {
       if (row[key] == null) continue;
@@ -319,7 +356,7 @@ export function createMctsProjection({champions, cards, talents, items}) {
       map: h.map, region: h.region, winning_task_force: winner, team1_score: nullable(h.team1_score),
       team2_score: nullable(h.team2_score), duration_seconds: nullable(h.duration_seconds),
       entry_datetime: h.entry_datetime == null ? null : utc(h.entry_datetime),
-      is_ranked: h.queue_id === 486 ? true : [424,452,469].includes(h.queue_id) ? false : null,
+      is_ranked: [428,486].includes(h.queue_id) ? true : [424,452,469].includes(h.queue_id) ? false : null,
       surrendered: typeof h.surrendered === "boolean" ? h.surrendered : null };
     const parties = new Map();
     const players = envelope.players.map((row, index) => {
@@ -336,6 +373,15 @@ export function createMctsProjection({champions, cards, talents, items}) {
         task_force: row.task_force, party_id: masked ? null : nullable(row.party_id), party: 0,
         win_status: winner == null ? null : winner === row.task_force ? "Winner" : "Loser" };
       for (const field of counters) player[field] = nullable(row[field]);
+      if (row.profile_snapshot != null) player.profile_snapshot = publicSnapshot(row);
+      for (const key of ['damage_bot','magical_damage','physical_damage','physical_damage_taken','magical_damage_taken']) {
+        if (row[key] != null) player[key] = integer(row[key]);
+      }
+      const weapon = nullable(row.in_hand_damage ?? row.damage_done_in_hand);
+      if (weapon != null && player.damage_done_physical != null && weapon <= player.damage_done_physical) {
+        player.damage_done_in_hand = weapon;
+        player.damage_breakdown_available = true;
+      }
       // These public columns are optional on the original native detail.
       for (const field of ["level","mastery_level","kills_first_blood","kills_double","kills_triple","kills_quadra","kills_penta"]) {
         if (row[field] != null && !(masked && (field === "level" || field === "mastery_level"))) player[field] = integer(row[field]);

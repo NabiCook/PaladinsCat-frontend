@@ -37,12 +37,15 @@
       ? Number(player.level) : null;
     const avatar = typeof player.avatar === 'string' && player.avatar.trim() ? player.avatar.trim() : null;
     const identity = { id: String(player.id), name, level, avatar };
-    for (const key of ['region','platform','created_datetime']) {
+    for (const key of ['region','platform','created_datetime','clan_name','clan_tag']) {
       if (typeof player[key] === 'string' && player[key].trim()) identity[key] = player[key].trim();
     }
-    for (const key of ['total_xp','played_seconds','kbm_tier','kbm_peak_tier','kbm_rank','kbm_points','kbm_wins','kbm_losses','kbm_dodges']) {
+    for (const key of ['total_xp','champion_xp','battle_pass_xp','champion_played_seconds','clan_points','clan_level','played_seconds','kbm_tier','kbm_peak_tier','kbm_rank','kbm_points','kbm_wins','kbm_losses','kbm_dodges']) {
       if (nonNegativeInteger(player[key]) && (!key.endsWith('tier') || player[key] <= 27)) identity[key] = player[key];
     }
+    if (typeof player.dnd === 'boolean') identity.dnd = player.dnd;
+    if (typeof player.streaming === 'boolean') identity.streaming = player.streaming;
+    if (typeof player.verified === 'boolean') identity.game_verified = player.verified;
     return identity;
   }
   /** The wrapper history column allowlist (backend validate_history_rows):
@@ -193,6 +196,13 @@
       } else {
         if (player.private_slot != null) throw new Error('MCTS match roster private slot invalid');
         if (!publicDecimal(player.player_id)) throw new Error('MCTS match roster identity invalid');
+        if (player.profile_snapshot != null) {
+          const snapshot = player.profile_snapshot;
+          if (snapshot.source !== 'mcts' || snapshot.player_id !== player.player_id ||
+              (snapshot.champion_id != null && snapshot.champion_id !== player.champion_id) ||
+              snapshot.private || snapshot.is_private || snapshot.private_profile || snapshot.privacy_flag ||
+              snapshot.status === 'private') throw new Error('MCTS snapshot mismatch');
+        }
         if (ids.has(String(player.player_id))) throw new Error('MCTS match roster duplicate participant');
         ids.add(String(player.player_id));
         if (typeof player.player_name !== 'string' || !player.player_name.trim()) throw new Error('MCTS match roster name invalid');

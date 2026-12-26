@@ -449,8 +449,16 @@
     // Display the in-game mastery ceiling without truncating accumulated XP.
     const mastery=new Map((ctx.mctsIdentity?.champion_mastery??[])
       .filter(item=>positive(item.champion_id)&&counter(item.level)!=null&&counter(item.xp)!=null)
-      .map(item=>[item.champion_id,{level:Math.min(999,item.level),xp:item.xp}]));
-    const observedCounters=relay?extraCounters.filter(([key])=>career.some(row=>counter(row[key])>0)):[];
+      .map(item=>[item.champion_id,{level:Math.min(999,item.level),xp:item.xp,
+        seconds:counter(item.played_seconds),skin:counter(item.skin_id)}]));
+    for(const row of career??[]){
+      if(row.progress){
+        const progress=row.progress;
+        mastery.set(row.champion_id,{level:Math.min(999,progress.level),xp:progress.xp,
+          seconds:counter(progress.played_seconds),skin:counter(progress.skin_id)});
+      }
+    }
+    const observedCounters=relay?extraCounters.filter(([key])=>career.some(row=>counter(row[key])>0&&row[key]<4294967295)):[];
     const trendHost=n('div');
     trendsControl({...ctx,body:trendHost},id,true);
     const trend=trendHost.querySelector('details');
@@ -510,9 +518,11 @@
         ['matches',tr('generated.players.matches','Matches')],['champion',tr('common.playerChampions.champion','Champion')],['queue',queueLabel],
         ['wins',tr('common.playerChampions.winsShort','Wins')],['losses',tr('common.playerChampions.lossesShort','Losses')],
         ['winRate',tr('common.metrics.winRate','Win rate')],['kda',tr('common.metrics.kda','KDA')],
+        ...(filtered.some(row=>row.last_played||row.entry_datetime)?[['last_played',tr('generated.players.lastObserved','Last observed')]]:[]),
         ...(mastery.size?[['level',tr('generated.players.level','Level')],['xp',tr('generated.players.xp','XP')]]:[])
       ]:[['level',tr('common.playerChampions.sortLevel','Level')],['matches',tr('generated.players.matches','Matches')],['winRate',tr('common.metrics.winRate','Win rate')],['rating',tr('generated.players.rating','Rating')],['xp',tr('generated.players.championXp','Experience')]],relay&&params.get('sort')==='games'?'matches':params.get('sort'));
       const byQueue=sort==='queue';
+      const careerTime=relay&&!recentOnly&&!byQueue&&scope==='all'&&(!params.has('queue')||params.get('queue')==='all');
       controls.append(button(tr(direction===1?'generated.champions.ascending':'generated.champions.descending',direction===1?'Ascending ↑':'Descending ↓'),()=>change('direction',direction===1?'desc':'asc')));
       let all;
       if(relay){
@@ -524,8 +534,9 @@
             champion_id:row.champion_id,champion_name:row.champion_name,role:roles.find(key=>key.toLowerCase()===row.roleKey),
             level:mastery.get(row.champion_id)?.level,xp:mastery.get(row.champion_id)?.xp,
             queue_id:row.queue_id,games:row.games,matches_played:row.games,wins:row.wins,losses:row.losses,win_rate:row.winRate,
-            winRate:row.winRate,minutes_played:recentOnly&&row.total('duration_seconds')!=null?Math.floor(row.total('duration_seconds')/60):null,
-            last_played:recentOnly?row.entry_datetime:null,kills:row.kills,deaths:row.deaths,assists:row.assists,kda:row.kda,total:row.total
+            winRate:row.winRate,minutes_played:recentOnly&&row.total('duration_seconds')!=null?Math.floor(row.total('duration_seconds')/60):
+              careerTime&&mastery.get(row.champion_id)?.seconds>0?Math.floor(mastery.get(row.champion_id).seconds/60):null,
+            last_played:row.last_played,kills:row.kills,deaths:row.deaths,assists:row.assists,kda:row.kda,total:row.total
           }));
       } else {
         all=rows(data).map(row=>championIdentity(row,references));
@@ -548,9 +559,11 @@
             const duration=row.total('duration_seconds');
             return sum==null||duration==null?null:sum+duration;
           },members.length?0:null):null;
-          const latest=recentOnly?members.map(row=>row.last_played).filter(Boolean).sort().at(-1):null;
+          const latest=members.map(row=>row.last_played).filter(Boolean).sort().at(-1);
+          const xp=[...new Map(members.map(row=>[row.champion_id,row.xp])).values()];
+          const totalXp=xp.length&&xp.every(Number.isFinite)?xp.reduce((a,b)=>a+b,0):null;
           const label=key?tr('common.roles.'+key.toLowerCase(),key):tr('generated.players.unknown','Unknown');
-          return [label+' ('+fmt(countChampions(members))+')','—',fmt(totals.games),
+          return [label+' ('+fmt(countChampions(members))+')',fmt(totalXp),fmt(totals.games),
             fmt(totals.wins)+' / '+fmt(totals.losses),rate(totals.winRate),[totals.kills,totals.deaths,totals.assists].map(fmt).join(' / '),
             totals.kda?.toFixed(2)??'—','—',privatePlaytime(seconds),date(latest)];
         }
@@ -574,6 +587,16 @@
               grid.append(cell);
             }
             details.append(grid);
+          }
+          const progress=mastery.get(row.champion_id);
+          for(const [key,fallback,value] of [
+            ['discovery.players.totalChampionTime','Champion playtime · all queues',progress?.seconds>0?privatePlaytime(progress.seconds):null],
+            ['discovery.match.skinId','Skin ID',progress?.skin>0?String(progress.skin):null]
+          ]){
+            if(value==null)continue;
+            const cell=n('span');
+            cell.append(n('strong','',tr(key,fallback)+' '),document.createTextNode(value));
+            ownGrid.append(cell);
           }
           for(const [key,label,fallback] of observedCounters){
             const count=row.total(key);
@@ -654,7 +677,7 @@
   function profileRank(tierValue,rankValue) {
     let tier=num(tierValue),rank=num(rankValue);
     if(tier==null||tier<0||tier>27)return {name:'—',icon:null};
-    if(!mctsMode()&&tier===26&&rank>0&&rank<=100)tier=27;
+    if(tier===26&&rank>0&&rank<=100)tier=27;
     const groups=['Bronze','Silver','Gold','Platinum','Diamond'],romans=['V','IV','III','II','I'];
     const base=tier===0?'Qualifying':tier===26?'Master':tier===27?'Grandmaster':groups[Math.floor((tier-1)/5)];
     const name=tier===0?tr('generated.players.unranked','Unranked'):tier>=26?base:base+' '+romans[(tier-1)%5];
@@ -674,7 +697,7 @@
     const card=panel();card.classList.add('players-profile-account');card.setAttribute('aria-label',tr('playerProfile.accountOverview','Account overview'));
     const columns=n('div','players-profile-account-columns'),info=n('div'),overall=n('div','players-profile-overall');
     const top=n('div','players-profile-account-top');
-    for(const v of [player.region,player.platform,player.platform_name?'('+player.platform_name+')':null,num(player.level)!=null?'Lv '+fmt(player.level):null,num(player.mastery_level)!=null?tr('generated.players.mastery','Mastery')+' '+fmt(player.mastery_level):null])if(v){if(top.childNodes.length)top.append(n('span','players-profile-separator','·'));top.append(n('span','players-meta',String(v)));}
+    for(const v of [player.region,player.platform,player.platform_name?'('+player.platform_name+')':null,player.dnd===true?tr('discovery.players.doNotDisturb','Do not disturb'):null,player.streaming===true?tr('discovery.players.streaming','Streaming'):null,player.game_verified===true?tr('discovery.players.gameVerified','Verified in game'):null,num(player.level)!=null?'Lv '+fmt(player.level):null,num(player.mastery_level)!=null?tr('generated.players.mastery','Mastery')+' '+fmt(player.mastery_level):null])if(v){if(top.childNodes.length)top.append(n('span','players-profile-separator','·'));top.append(n('span','players-meta',String(v)));}
     info.append(top);const mins=num(player.minutes_played),hours=num(player.hours_played),playtime=mins!=null?Math.floor(mins/60)+'h '+(mins%60)+'m':hours!=null?fmt(hours)+'h':'—';
     const summary=player.mctsSummary;
     if(summary){
@@ -685,8 +708,15 @@
         [tr('generated.players.assists','Assists'),fmt(totals.assists)],
         [tr('common.metrics.kda','KDA'),totals.kda?.toFixed(2)],
         [tr('generated.players.champions','Champions'),fmt(champions)],
+        ...(totals.total('minion_kills')!=null?[[tr('generated.matches.minionKills','Minion kills'),fmt(totals.total('minion_kills'))]]:[]),
         [tr('generated.players.playtime','Playtime'),privatePlaytime(seconds)],
-        ...(player.total_xp!=null?[[tr('generated.players.xp','XP'),fmt(player.total_xp)]]:[]),
+        ...(player.clan_name?[[tr('discovery.players.clan','Clan'),[player.clan_tag,player.clan_name].filter(Boolean).join(' · ')]]:[]),
+        ...(player.clan_name&&player.clan_level!=null?[[tr('discovery.players.clanLevel','Clan level'),fmt(player.clan_level)]]:[]),
+        ...(player.clan_name&&player.clan_points!=null?[[tr('discovery.players.clanPoints','Clan points'),fmt(player.clan_points)]]:[]),
+        ...(player.total_xp!=null?[[tr('generated.players.totalXp','Total XP'),fmt(player.total_xp)]]:[]),
+        ...(player.champion_xp!=null?[[tr('discovery.players.championXp','Champion XP'),fmt(player.champion_xp)]]:[]),
+        ...(player.battle_pass_xp!=null?[[tr('discovery.players.battlePassXp','Battle Pass XP'),fmt(player.battle_pass_xp)]]:[]),
+        ...(summary.recent?.lastPlayed?[[tr('generated.players.lastObserved','Last observed'),date(summary.recent.lastPlayed)]]:[]),
         ...(Number.isFinite(Date.parse(player.created_datetime))?[[tr('generated.players.created','Created'),new Intl.DateTimeFormat(locale(),{dateStyle:'medium'}).format(new Date(player.created_datetime))]]:[])
       ]);
     }else profileStats(info,[[tr('generated.players.created','Created'),player.created_datetime&&Number.isFinite(Date.parse(player.created_datetime))?new Intl.DateTimeFormat(locale(),{dateStyle:'medium'}).format(new Date(player.created_datetime)):'—'],[tr('generated.players.lastLogin','Last login'),date(player.last_login_datetime)],[tr('generated.players.playtime','Playtime'),playtime],[tr('generated.players.totalXp','Total XP'),fmt(player.total_xp)],[tr('generated.players.achievements','Achievements'),fmt(player.total_achievements)],[tr('generated.players.championXp','Champion XP'),fmt(player.total_worshippers)]]);
@@ -725,7 +755,7 @@
     const rankedTotals=player.mctsSummary?.ranked;
     if(rankedTotals&&player.kbm_tier==null)identity.append(n('span','players-meta',tr('generated.players.latestRank','Rank tier')+' —'));
     if(player.mctsSummary&&player.kbm_tier!=null)profileStats(details,[
-      [tr('generated.players.rank','Rank'),player.kbm_rank>0?'#'+fmt(player.kbm_rank):'—'],
+      [tr('generated.players.rank','Rank'),player.kbm_rank>0?'#'+fmt(player.kbm_tier===26&&player.kbm_rank>100?player.kbm_rank-100:player.kbm_rank):'—'],
       [tr('generated.players.highestRank','Highest rank'),profileRank(player.kbm_peak_tier,null).name],
       [tr('generated.players.dodged','Dodged'),fmt(player.kbm_dodges)]
     ]);
@@ -750,7 +780,8 @@
           [tr('common.metrics.winRate','Win rate'),rate(recent.winRate)],
           [tr('common.metrics.kda','KDA'),recent.kda?.toFixed(2)],
           [tr('generated.players.dodged','Dodged'),fmt(recent.dodges)],
-          [tr('generated.players.playtime','Playtime'),privatePlaytime(recent.total('duration_seconds'))]]);
+          [tr('generated.players.playtime','Playtime'),privatePlaytime(recent.total('duration_seconds'))],
+          ...recent.rates]);
       }else glicko.hidden=true;
     }
     else glicko.append(paragraph(tr('generated.players.noRankedRatingYet','No ranked rating yet')));ranked.append(glicko);fragment.append(ranked);
@@ -769,7 +800,7 @@
   function profileMatchClock(value) {if(num(value)==null)return '—';const seconds=Math.max(0,Math.round(Number(value)));return String(Math.floor(seconds/60)).padStart(2,'0')+':'+String(seconds%60).padStart(2,'0');}
   function historyQueueName(row) {
     const label=privateQueueName(row);
-    return row.map&&label.startsWith('Custom ')?label.split(' — ')[0]:label;
+    return row.map&&(label.startsWith('Custom ')||MCTS_QUEUE_LABELS[row.queue_id])?label.split(' — ')[0]:label;
   }
   function profileMatchQueue(row) {const box=n('div','players-match-queue'),mode=mctsMode()?historyQueueName(row):Number(row.queue_id)===486?tr('generated.players.ranked','Ranked'):row.queue_id?tr('generated.players.casual','Casual'):tr('generated.players.unknown','Unknown'),map=profileMatchMap(row);box.append(n('span','',mode),n('span','players-meta',map));box.lastChild.title=map;return box;}
   function profileMatchPath(row,older) {
@@ -782,20 +813,23 @@
       scores.append(n('strong','',[row.kills,row.deaths,row.assists].map(fmt).join(' / ')),n('span','players-meta',profileMatchKda(row)+' '+tr('generated.players.kda','KDA')),n('span','players-meta',profileMatchClock(row.duration_seconds)));card.append(profileMatchIcon(row.champion_name),copy,scores);list.append(card);
     }return list;
   }
-  function profileRecentMatches(ctx,id,mcts=false,initialPage=null) {
+  function profileRecentMatches(ctx,id,mcts=false,initialPage=null,sharedHistory=false) {
     const section=n('section','players-profile-recent'),title=n('h2','players-section-title',tr('generated.players.recentMatches','Recent matches')),sources=n('div','players-controls'),output=n('div'),controls=n('div','players-profile-match-controls');section.append(title,sources,output,controls);let pageNumber=1;const limit=25;let older=false;let seeded=initialPage==null;
     const recent=button(mctsMode()?tr('generated.players.recentMatches','Recent matches'):tr('history.recent','Past 30 days'),()=>{older=false;pageNumber=1;void load();}),past=button(tr('history.loadOlderMatches','Load older matches'),()=>{older=true;pageNumber=1;void load();});sources.append(recent,past,link(tr('generated.stats.playerCharts','Player charts'),'/stats/player/'+id+'/charts','players-inline-link'));
-    const loader=window.DiscoveryArchive.createLoader({request:mctsMode()?async path=>publicRead(await previewRead(path),id):App.request,current:()=>active(ctx),changed:async result=>{
+    // Overview reuses the same validated 50 events as the chart and account.
+    // Only the standalone Matches tab needs another paginated request.
+    if(sharedHistory||window.DiscoveryApi?.mctsRead)past.hidden=true;
+    const loader=window.DiscoveryArchive.createLoader({request:sharedHistory?()=>mctsRecent(ctx,id):mctsMode()?async path=>publicRead(await previewRead(path),id):App.request,current:()=>active(ctx),changed:async result=>{
       output.setAttribute('aria-busy',String(result.status==='loading'));recent.disabled=result.status==='loading';past.disabled=result.status==='loading';recent.setAttribute('aria-pressed',String(!older));past.setAttribute('aria-pressed',String(older));title.textContent=older?tr('history.older','Older'):tr('generated.players.recentMatches','Recent matches');controls.replaceChildren();
       if(result.status==='loading'){state(output,tr('generated.players.loading','Loading…'));return;}
       if(result.status==='error'){if(mctsMode()&&previewDenied(result.error)){clearPreview(ctx,id,result.error);return;}failure(output,result.error,()=>loader.retry());return;}
       if(result.status!=='ready')return;
-      let rawEntries;try{rawEntries=mctsMode()?recentRows(result.data,id,await championReferences().catch(()=>null),ctx.mctsIdentity.match_metrics):mcts?window.DiscoveryArchive.mctsHistory(result.data,id):rows(result.data);}catch(error){failure(output,error,()=>loader.retry());return;}if(!active(ctx)||loader.snapshot()!==result)return;let references=null;if(rawEntries.some(row=>!row.champion_name&&positive(row.champion_id))){try{references=await championReferences();}catch{}if(!active(ctx)||loader.snapshot()!==result)return;}const entries=[...new Map(rawEntries.map(row=>[String(row.match_id),references&&!row.champion_name?championIdentity(row,references):row])).values()];output.replaceChildren();
+      let rawEntries;try{rawEntries=sharedHistory?result.data.slice((pageNumber-1)*limit,pageNumber*limit):mctsMode()?recentRows(result.data,id,await championReferences().catch(()=>null),ctx.mctsIdentity.match_metrics):mcts?window.DiscoveryArchive.mctsHistory(result.data,id):rows(result.data);}catch(error){failure(output,error,()=>loader.retry());return;}if(!active(ctx)||loader.snapshot()!==result)return;let references=null;if(rawEntries.some(row=>!row.champion_name&&positive(row.champion_id))){try{references=await championReferences();}catch{}if(!active(ctx)||loader.snapshot()!==result)return;}const entries=[...new Map(rawEntries.map(row=>[String(row.match_id),references&&!row.champion_name?championIdentity(row,references):row])).values()];output.replaceChildren();
       if(!entries.length)output.append(paragraph(older?tr('history.noOlderMatches','No older matches found.'):tr('generated.players.noMatchesRecordedYet','No matches recorded yet.')));
       else table(output,[tr('generated.players.match.0335207','Match'),tr('generated.players.flags','Flags'),tr('generated.players.champion','Champion'),tr('generated.players.queue','Queue'),tr('common.playerChampions.killsShort','K'),tr('common.playerChampions.deathsShort','D'),tr('common.playerChampions.assistsShort','A'),'KDA',tr('generated.players.result','Result'),tr('generated.players.time','Time'),tr('generated.players.played','Played')],entries.map(row=>[positive(row.match_id)?link('#'+String(row.match_id),profileMatchPath(row,older&&!mcts)):fmt(row.match_id),profileMatchFlags(row),profileChampionCell(row),profileMatchQueue(row),fmt(row.kills),fmt(row.deaths),fmt(row.assists),profileMatchKda(row),profileMatchResult(row),profileMatchClock(row.duration_seconds),date(row.entry_datetime)]),tr('generated.players.recentMatches','Recent matches'));
       if(entries.length)output.append(profileMatchMobile(entries,older&&!mcts));
       if(!mctsMode()&&window.DiscoveryPlayerName?.mountMatchTags)output.querySelectorAll('.players-profile-match-flags').forEach(group=>window.DiscoveryPlayerName.mountMatchTags(group,group._performanceTags));
-      const info=n('span','players-meta',tr('generated.players.page','Page')+' '+pageNumber+' · '+entries.length+' '+tr('generated.players.paginationShown','shown')),nav=n('div','players-profile-match-pager'),prev=button('‹ '+tr('generated.players.previous','Previous'),()=>{if(pageNumber>1){pageNumber--;void load();}}),next=button(tr('generated.players.next','Next')+' ›',()=>{pageNumber++;void load();});prev.disabled=pageNumber===1;next.disabled=rawEntries.length<limit||(mctsMode()&&pageNumber*limit>=50);nav.append(prev,next);controls.append(info,nav);
+      const info=n('span','players-meta',tr('generated.players.page','Page')+' '+pageNumber+' · '+entries.length+' '+tr('generated.players.paginationShown','shown')),nav=n('div','players-profile-match-pager'),prev=button('‹ '+tr('generated.players.previous','Previous'),()=>{if(pageNumber>1){pageNumber--;void load();}}),next=button(tr('generated.players.next','Next')+' ›',()=>{pageNumber++;void load();});prev.disabled=pageNumber===1;next.disabled=sharedHistory?pageNumber*limit>=result.data.length:rawEntries.length<limit||(mctsMode()&&pageNumber*limit>=50);nav.append(prev,next);controls.append(info,nav);
     }});
     const load=()=>{if(!seeded){seeded=true;loader.seed(initialPage,{older:false,page:pageNumber});return;}loader.run(mcts?window.DiscoveryArchive.mctsPlayerMatches(id,limit,(pageNumber-1)*limit):window.DiscoveryArchive.playerMatches(id,older,limit,(pageNumber-1)*limit),{older,page:pageNumber});};void load();return section;
   }
@@ -919,6 +953,7 @@
     else {left.append(profileAccount(player));right.append(profileRanked(player,raw));}
     const access=raw.access??player.access;if(access&&access.fullAccess===false)left.append(n('p','players-note',ui('discovery.players.limitedProfile','This profile has limited access. Sign in and complete the required account verification for full statistics.')));
     left.append(profileTrends(ctx,id));
+    if(mctsMode())left.append(profileRecentMatches(ctx,id,false,null,true));
   }
   // Paladins account level from XP: T(L) = 10,000 x L x (L+3) XP to reach L+1.
   // level = 1 + floor((sqrt(9 + xp/2500) - 3) / 2), capped at 999.
@@ -930,8 +965,33 @@
   function privateResult(row){return profileMatchResult({win_status:row.dodged===true?tr('generated.players.dodged','Dodged'):row.win===true?'winner':row.win===false?'loser':''});}
   // Queue registry mirrors paladinscat-wiki/documents/04-game-data/queue-ids.md: id -> [resolved name, scope].
   const PRIVATE_QUEUES={423:['Custom Siege — Stone Keep','special'],424:['Casual Siege','casual'],425:['Siege Training','special'],426:['Custom Siege — Bazaar','special'],427:['Practice','special'],428:['Competitive GamePad','ranked'],429:['Retired queue','special'],430:['Custom Siege — Timber Mill','special'],431:['Custom Siege — Fish Market','special'],432:['Custom Siege — Frozen Guard','special'],433:['Custom Siege — Frog Isle','special'],434:['Shooting Range','special'],437:['Payload','special'],438:['Custom Siege — Jaguar Falls','special'],439:['Custom Siege — Ice Mines','special'],440:['Custom Siege — Serpent Beach','special'],441:['Challenge TP','special'],442:['Challenge FP','special'],443:['Challenge IP','special'],444:['Tutorial','special'],446:['PvE — Hands That Bind','special'],447:['PvE — Los Pollos Fernandos','special'],448:['PvE — High Rollers','special'],449:['PvE — HnS','special'],450:['PvE — Leap Frogs','special'],451:['PvE — Survival','special'],452:['Casual Onslaught','onslaught'],453:['Onslaught Training','special'],454:['Custom Onslaught — Snowfall Junction','special'],455:['Custom Onslaught — Primal Court','special'],458:['Custom Siege — Brightmarsh','special'],459:['Custom Siege — Splitstone Quarry','special'],462:['Custom Onslaught — Foreman Rise','special'],464:['Custom Onslaught — Magistrate Archives','special'],465:['Classic Siege','special'],468:['Custom TDM — Trade District','special'],469:['Team Deathmatch','tdm'],470:['TDM Training','special'],471:['Custom TDM — Foreman Rise','special'],472:['Custom TDM — Magistrate Archives','special'],473:['Custom Siege — Ascension Peak','special'],474:['Battlegrounds Solo','special'],475:['Battlegrounds Duo','special'],476:['Battlegrounds Quad','special'],477:['Event — Ascension Peak','special'],478:['Event — Rise of Furia','special'],479:['Custom TDM — Abyss','special'],480:['Custom TDM — Throne','special'],483:['Custom Onslaught — Marauder Port','special'],484:['Custom TDM — Dragon Arena','special'],485:['Custom Siege — Warder Gate','special'],486:['Ranked Siege','ranked'],487:['Custom Siege — Shattered Desert','special'],488:['Event — End Times','special'],489:['Custom Event — End Times','special'],999:['Multi Queue','special'],10210:['Custom Siege — Stone Keep (Night)','special'],10219:['Custom Siege — WIP East Watch','special'],10220:['Custom Siege — WIP Moss Garden','special'],10221:['Custom Siege — WIP Salt','special'],10222:['Custom Siege — WIP Sand Bridge','special'],10223:['Custom Siege — WIP Sierra','special'],10224:['Custom Siege — WIP Undercity','special'],10225:['Custom Siege — WIP Waterway','special'],10256:['Custom Siege — LIVE Dawnforge','special'],10297:['TDM Training','special'],10332:['Arcade','special'],10348:['Wave Defense Party Beta','special'],10362:['Wave Defense Public Beta','special'],10367:['Newcomer','special'],10369:['Experiment — Subclasses','special']};
+  const MCTS_QUEUE_LABELS={
+    10200:"KOTH — Magistrate's Archives",
+    10201:"KOTH — Snowfall Junction",
+    10202:"KOTH — Marauder's Port",
+    10203:"KOTH — Trade District",
+    10215:"Siege — Jaguar Falls Rework",
+    10217:"Siege — WIP Bog District",
+    10218:"Siege — WIP Crossing",
+    10239:"Siege — Stone Keep (Day)",
+    10253:"Custom Siege — Warder's Gate",
+    10298:"TDM — Snowfall Junction",
+    10299:"Siege — WIP Serpent Beach V2",
+    10312:"Custom Siege — Timber Mill V1",
+    10324:"Custom Payload — Hidden Temple",
+    10337:"Custom Payload — Frostbite Cavern",
+    10338:"Custom Payload — Greenwood Outpost",
+    10354:"Custom Onslaught — Ascension Peak",
+    10355:"Custom Onslaught — Brightmarsh",
+    10356:"Custom Onslaught — Bazaar",
+    10357:"Onslaught — Snowfall Junction",
+    10364:"Custom TDM — Trade District Classic",
+    10365:"Custom TDM — Dragon's Call",
+    10366:"KOTH — Trade District Classic",
+  };
   function privateQueueInfo(row) {
     const id=num(row&&row.queue_id),hit=id==null?null:PRIVATE_QUEUES[id];
+    if(mctsMode()&&MCTS_QUEUE_LABELS[id])return {id,name:MCTS_QUEUE_LABELS[id],scope:'special'};
     return {id,name:hit?hit[0]:id==null?tr('generated.players.unknown','Unknown'):tr('generated.players.queueId','Queue')+' #'+id,scope:hit?hit[1]:'special'};
   }
   function privateScopeName(scope) {
@@ -1123,7 +1183,13 @@
     ['kills_first_blood','firstBlood','First blood'],['kills_double','doubleKills','Double kills'],
     ['kills_triple','tripleKills','Triple kills'],['kills_quadra','quadraKill','Quadra kills'],
     ['kills_penta','pentaKill','Penta kills'],['spree_killing','spree','Killing sprees'],
-    ['spree_shutdown','shutdown','Shutdowns'],['accolade_revenge','revenge','Revenge']
+    ['spree_shutdown','shutdown','Shutdowns'],['accolade_revenge','revenge','Revenge'],
+    ['minion_kills','minionKills','Minion kills'],['building_kills','buildingKills','Structure kills'],
+    ['kills_single','singleKills','Single kills'],['camps_cleared','campsCleared','Camps cleared'],
+    ['spree_rampage','rampage','Rampage'],['spree_unstoppable','unstoppable','Unstoppable'],
+    ['spree_divine','divine','Divine'],['spree_immortal','immortal','Immortal'],['spree_godlike','godlike','Godlike'],
+    ['accolade_no_scope','noScope','No scope'],['accolade_hold_the_line','holdLine','Hold the line'],
+    ['accolade_tower_dive','towerDive','Tower dive'],['accolade_obj_steal','objectiveSteal','Objective steals']
   ];
   function mctsMode() {return window.DiscoveryApi?.mctsPreview===true;}
   function mctsKda(kills,deaths,assists) {
@@ -1149,12 +1215,23 @@
       if(!groups.has(row[key]))groups.set(row[key],[]);
       groups.get(row[key]).push(row);
     }
-    return [...groups.values()].map(group=>({...group[0],...previewTotals(group)}))
+    return [...groups.values()].map(group=>({...group[0],...previewTotals(group),
+      last_played:group.map(row=>row.last_played??row.entry_datetime).filter(Boolean).sort().at(-1)}))
       .sort((a,b)=>(b.games??-1)-(a.games??-1));
   }
   function careerRows(raw,id,references) {
     if(String(raw?.player_id)!==id||!Array.isArray(raw.champion_stats))throw new Error('Invalid career');
-    const seen=new Set();
+    const seen=new Set(),latest=new Map(),progress=new Map();
+    for(const event of raw.matches??[]){
+      publicRead(event,id);
+      if(!positive(event.champion_id)||!positive(event.queue_id)||!Number.isFinite(Date.parse(event.entry_datetime)))continue;
+      const pair=event.queue_id+'/'+event.champion_id;
+      if(!latest.has(pair)||Date.parse(event.entry_datetime)>Date.parse(latest.get(pair)))latest.set(pair,event.entry_datetime);
+    }
+    for(const item of raw.mastery?.champions??[]){
+      publicRead(item,id);
+      if(positive(item.champion_id)&&counter(item.level)!=null&&counter(item.xp)!=null)progress.set(item.champion_id,item);
+    }
     return raw.champion_stats.map(row=>{
       publicRead(row,id);
       if(!positive(row?.champion_id)||!(counter(row.queue_id)>0))throw new Error('Invalid career row');
@@ -1163,7 +1240,8 @@
       if(seen.has(key))throw new Error('Duplicate career row');
       seen.add(key);
       const games=counter(row.wins)!=null&&counter(row.losses)!=null?row.wins+row.losses:null;
-      return previewRow({...row,champion_id:championId,games,pair:key},references);
+      return previewRow({...row,champion_id:championId,games,pair:key,progress:progress.get(championId),
+        last_played:latest.get(key)},references);
     });
   }
   function recentRows(raw,id,references,metrics) {
@@ -1232,14 +1310,22 @@
     const paint=(entries,label,career=false)=>{
       if(!active(ctx))return;
       if(career)careerSnapshot={entries,label};
-      else if(entries.length)recentTotals={...previewTotals(entries.filter(row=>!row.dodged&&row.stats_kept!==false)),
-        dodges:entries.filter(row=>row.dodged).length};
+      else if(entries.length){
+        const counted=entries.filter(row=>!row.dodged&&row.stats_kept!==false);
+        const rates=[['kpm','common.metrics.kpm','Kills/min'],['deaths_per_minute','common.metrics.deathsPerMinute','Deaths/min'],
+          ['dpm','common.metrics.dpm','DPM'],['hpm','common.metrics.hpm','HPM'],['spm','common.metrics.spm','SPM'],
+          ['gpm','common.metrics.cpm','CPM'],['shpm','common.metrics.shpm','SHPM']]
+          .map(([key,label,title])=>[tr(label,title),mctsTrendValue(counted,key).value])
+          .filter(([,value])=>Number.isFinite(value)).map(([label,value])=>[label,value.toFixed(2)]);
+        recentTotals={...previewTotals(counted),rates,lastPlayed:counted[0]?.entry_datetime,
+          dodges:entries.filter(row=>row.dodged).length};
+      }
       if(careerSnapshot){({entries,label}=careerSnapshot);career=true;}
       const played=entries.filter(row=>!row.dodged&&row.stats_kept!==false);
       const totals=previewTotals(played),ranked=previewTotals(played.filter(row=>row.queue_id===486));
       const champions=played.length&&played.every(row=>positive(row.champion_id))?new Set(played.map(row=>row.champion_resolved_id||row.champion_id)).size:null;
       const snapshot={...player,wins:totals.wins,losses:totals.losses,kbm_wins:player.kbm_tier!=null?player.kbm_wins:ranked.wins,kbm_losses:player.kbm_tier!=null?player.kbm_losses:ranked.losses,
-        mctsSummary:{label,totals,ranked,champions,recent:recentTotals,seconds:career?player.played_seconds:totals.total('duration_seconds'),dodges:!career&&entries.length?entries.filter(row=>row.dodged).length:null}};
+        mctsSummary:{label,totals,ranked,champions,recent:recentTotals,seconds:career?(player.played_seconds??player.champion_played_seconds):totals.total('duration_seconds'),dodges:!career&&entries.length?entries.filter(row=>row.dodged).length:null}};
       const card=profileAccount(snapshot);
       if(account)account.replaceWith(card);else left.append(card);
       account=card;
@@ -1273,6 +1359,11 @@
     if(!active(ctx))return;
     try{
       if(child==='charts')return await mctsPlayerCharts(ctx,id,url);
+      // The champion trends section opens immediately. Join its on-page
+      // window after the identity verdict, alongside the career projection.
+      if(child==='champions'&&window.DiscoveryApi?.mctsRead&&!url.searchParams.has('reference')){
+        void mctsRecent(ctx,id).catch(error=>{if(previewDenied(error))clearPreview(ctx,id,error);});
+      }
       if(!['','matches','champions','loadouts'].includes(child))return state(ctx.body,previewUnavailable(child));
       await profileContent(ctx,id,child,url,raw,player);
     }catch(error){
@@ -1468,15 +1559,17 @@
       const [championId]=owners;
       return {
         id:positive(row.loadout_id)?String(row.loadout_id):null,loadout_name:text(row.name),
+        sort_order:counter(row.sort_order),type_value_id:counter(row.type_value_id),
         champion_id:championId,champion_name:reference.ids.get(championId)?.name,
         talent:talent?.name||(positive(row.legendary_item_id)?'#'+row.legendary_item_id:null),
         card_ids:slots.map(slot=>slot.id),card_levels:slots.map(slot=>slot.level),card_names:slots.map(slot=>slot.name)
       };
     });
+    loadouts.sort((a,b)=>(a.sort_order??Infinity)-(b.sort_order??Infinity));
     return {loadouts,cards};
   }
   function savedDeckTitle(deck) {
-    if(deck.loadout_name)return deck.loadout_name;
+    if(deck.loadout_name&&(!mctsMode()||!/^\*+$/.test(deck.loadout_name)))return deck.loadout_name;
     if(mctsMode()&&deck.id)return tr('mctsProfile.loadoutFallback','Loadout #{value1}',{value1:deck.id});
     return tr('generated.matches.loadout','Loadout');
   }
@@ -1501,7 +1594,14 @@
     // cannot establish an empty collection for any particular champion.
     const unassigned=relay&&data.loadouts.some(row=>!positive(row.champion_id));
     if(!championId){
-      if(unassigned)ctx.body.append(paragraph(tr('mctsProfile.loadoutsUnassigned','MCTS returned loadout IDs without enough information to identify their champions.')));
+      if(unassigned){
+        const other=data.loadouts.filter(row=>!positive(row.champion_id)),details=n('details','players-section');
+        details.append(n('summary','players-inline-link',tr('mctsProfile.loadoutsUnassigned','MCTS returned loadout IDs without enough information to identify their champions.')+' ('+fmt(other.length)+')'));
+        table(details,[tr('generated.matches.loadout','Loadout'),tr('generated.players.name','Name'),tr('generated.matches.cards','Cards')],
+          other.map(row=>[row.id?'#'+row.id:'—',row.loadout_name||'—',row.card_ids.map((cid,i)=>row.card_names[i]||'#'+cid).join(' · ')||'—']),
+          tr('generated.players.playerLoadouts','Player loadouts'));
+        ctx.body.append(details);
+      }
       if(relay&&!data.loadouts.length)ctx.body.append(paragraph(tr('mctsProfile.noLoadouts','No loadouts were captured.')));
       const counts=new Map();for(const row of data.loadouts)counts.set(Number(row.champion_id),(counts.get(Number(row.champion_id))||0)+1);
       for(const [role,key] of [['Frontline','common.roles.frontline'],['Damage','common.roles.damage'],['Flank','common.roles.flank'],['Support','common.roles.support']]){

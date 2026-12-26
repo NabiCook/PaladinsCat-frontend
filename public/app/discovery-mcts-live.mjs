@@ -101,7 +101,7 @@ export async function websiteRead(get, path, archive = window.DiscoveryArchive) 
     if (raw.player_id !== id || career?.player_id !== id) throw new Error("Career mismatch");
     result = data.normalizeCareer({ ...career,
       matches: career.matches.map(row => ({ ...row, entry_datetime: row.entry_datetime_utc })),
-      mastery: { status: career.mastery?.available === false ? "absent" : undefined, reason: career.mastery?.reason },
+      mastery: { status: career.mastery?.available === false ? "absent" : career.mastery?.status, reason: career.mastery?.reason },
     }, raw);
   } else if (kind === "loadouts") {
     result = data.normalizeLoadouts(raw, id);

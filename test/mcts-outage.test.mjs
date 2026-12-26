@@ -948,10 +948,13 @@ test('MCTS reuses the account, ranked and trend components, with exact queue tot
     assert.ok(queryOne(page, '.players-profile-' + cls), cls);
   }
   assert.equal(queryAll(page, '.players-profile-tabs')[0].children.length, 6);
+  const recent=queryOne(page,'.players-profile-recent');
+  assert.equal(queryAll(recent,'.players-profile-mobile-match').length,2);
+  assert.ok(recent.textContent.includes('#'+MID));
   const card = queryOne(page, '.players-profile-account');
   assert.match(card.textContent, /Lv 228/);
   assert.match(card.textContent, /Recent matches/);
-  assert.deepEqual(valuesOf(card), ['9', '28', '4', '0.39', '2', '0h 23m', '2', '0', '1', '1', '50%']);
+  assert.deepEqual(valuesOf(card), ['9', '28', '4', '0.39', '2', '0h 23m', String(new Date(previewRows[1].entry_datetime)), '2', '0', '1', '1', '50%']);
   assert.deepEqual(valuesOf(queryOne(page, '.players-ranked-record')), ['—', '—', '—']);
   assert.equal(queryAll(page, '.players-metrics').length, 0);
   assert.ok(valuesOf(page, 'option').includes('Custom TDM — Throne'));
@@ -985,6 +988,47 @@ test('live overview keeps current and peak tiers distinct from career and exclud
   await settle(8);
   const matches = app.page('player-' + PID + '-matches');
   assert.match(matches.textContent,/Throne/);
+});
+
+test('MCTS uses the same Master and Grandmaster leaderboard boundaries as tier-utils',async()=>{
+  for(const [position,expected,rank] of [[1,'Grandmaster','#1'],[100,'Grandmaster','#100'],[101,'Master','#1'],[0,'Master','—']]){
+    const profile=markedProfile();
+    Object.assign(profile.player,{kbm_tier:26,kbm_rank:position,champion_xp:32456,battle_pass_xp:31,streaming:true,dnd:true,clan_name:"Team",clan_tag:"TAG",clan_points:67000});
+    const {app}=previewSpa({[previewBase]:profile,[previewHistory]:previewRows});
+    app.navigate(previewBase);
+    await settle(8);
+    const page=app.page('player-'+PID+'-overview'),heading=queryOne(page,'.players-profile-ranked');
+    assert.ok(heading.textContent.includes(expected));
+    assert.equal(valuesOf(queryOne(heading,'.players-ranked-details'))[0],rank);
+    const card=queryOne(page,'.players-profile-account');
+    assert.ok(card.textContent.includes('Streaming'));
+    assert.ok(card.textContent.includes('Do not disturb'));
+    assert.ok(card.textContent.includes('TAG · Team'));
+    assert.ok(valuesOf(card).includes('67000'));
+    assert.ok(valuesOf(card).includes('32456'));
+    assert.ok(valuesOf(card).includes('31'));
+    const recent=valuesOf(queryOne(page,'.players-profile-glicko'));
+    assert.deepEqual(recent.slice(-2),[(9*60/1420).toFixed(2),(28*60/1420).toFixed(2)]);
+  }
+});
+
+test('champion last observed and mastery use the corresponding queue without summing XP twice',async()=>{
+  const career={player_id:Number(PID),mastery:{champions:[{champion_id:2479,xp:12345,level:3}]},
+    champion_stats:[424,486].map(queue_id=>({queue_id,champion_id:2479,wins:1,losses:2,kills:3,deaths:2,assists:2})),
+    matches:[{queue_id:424,champion_id:2479,entry_datetime:'2026-10-22T11:00:00Z'},
+      {queue_id:486,champion_id:2479,entry_datetime:'2026-11-20T15:00:00Z'}]};
+  const {app}=previewSpa({[previewCareer]:career});
+  app.navigate(previewBase+'/champions?sort=queue');
+  await settle(8);
+  const page=app.page('player-'+PID+'-champions');
+  const rows=queryAll(queryOne(page,'.players-champion-table'),'tr').filter(r=>queryOne(r,'.players-champion-expand'));
+  assert.equal(rows.length,2);
+  for(const row of rows){
+    const ranked=row.textContent.includes('Ranked Siege');
+    assert.ok(row.textContent.includes(String(new Date(career.matches[Number(ranked)].entry_datetime))));
+    assert.ok(row.textContent.includes('12345'));
+  }
+  assert.ok(!page.textContent.includes('24690'));
 });
 
 test('the website keeps zero TP distinct from an absent tier and limits the mastery label only', async () => {
@@ -1093,7 +1137,7 @@ test('overview uses career and ranked queue 486 independently of recent coverage
 test('detail metrics require matching owner, match, team, champion, queue and duration and show coverage', async () => {
   const rows = previewRows.map(row => ({ ...row, task_force: 1 }));
   const player = { ...markedProfile(), match_metrics: [
-    { ...rows[0], damage: 20000, healing: 0, time_in_match: 500 },
+    { ...rows[0], damage: 20000, healing: 0, shielding: 6260, healing_self: 313, time_in_match: 500 },
     { ...rows[1], damage: 30000, shielding: 9900, champion_id: 9999 },
   ] };
   const { app } = previewSpa({ [previewBase]: player, [previewHistory]: rows });
@@ -1101,6 +1145,8 @@ test('detail metrics require matching owner, match, team, champion, queue and du
   await settle(8);
   const page = app.page('player-' + PID + '-overview');
   assert.ok(!queryAll(page, 'option').some(item => item.value === 'shielding'));
+  assert.deepEqual(valuesOf(queryOne(page, '.players-profile-glicko')).slice(-4),
+    [(20000*60/626).toFixed(2), '0.00', '600.00', '30.00']);
   const trend = queryOne(page, '.players-profile-trends');
   previewChange(trend, 1, '480');
   previewChange(trend, 0, 'dpm');

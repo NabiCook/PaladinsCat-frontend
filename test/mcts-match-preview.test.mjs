@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm';
 import * as React from 'react';
 import * as jsx from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { normalizeDetail } from '../scripts/mcts-live-data.mjs';
+import { normalizeDetail, normalizeCareer, normalizeLoadouts } from '../scripts/mcts-live-data.mjs';
 
 const read = name => readFileSync(new URL('../public/app/discovery-' + name + '.js', import.meta.url), 'utf8');
 const marks = { source: 'mcts', authoritative: false, stats_eligible: false };
@@ -51,7 +51,13 @@ class Element {
   getAttribute(key) { return this.attributes[key] ?? null; }
   addEventListener(type, action) { this.events[type] = action; }
   insertAdjacentHTML() {}
-  append(...nodes) { this.children.push(...nodes); for (const node of nodes) node.parent = this; }
+  append(...nodes) {
+    for (const value of nodes) {
+      const node = typeof value === 'string' ? Object.assign(new Element('#text'),{textContent:value}) : value;
+      this.children.push(node);
+      node.parent = this;
+    }
+  }
   replaceWith(node) { node.parent = this.parent; this.parent.children[this.parent.children.indexOf(this)] = node; }
   set src(value) { this.setAttribute('src', value); }
   replaceChildren(...nodes) { this.children = nodes; }
@@ -85,6 +91,7 @@ async function visit({ response = matchData(), query = '?player=42', identity = 
   const host = new Element('main'), requests = [], rendered = [], clipboard = [], routes = [];
   const path = url + query;
   const document = Object.assign(new EventTarget(), {
+    createTextNode:textContent=>Object.assign(new Element('#text'),{textContent}),
     createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag), querySelector: () => null,
   });
   const message = (key, values, fallback) => (fallback || key).replace(/\{(\w+)\}/g, (_, key) => String(values?.[key]));
@@ -196,6 +203,63 @@ test('local adapter resolves catalog IDs, normalizes fact slots, and renders win
   assert.ok(row.byText('Haven'));
   assert.ok(row.all().some(node => node.alt === 'Dark Stalker'));
   assert.equal(row.querySelectorAll('.match-asset-level').map(n => n.textContent).join(), '5,1');
+});
+
+test('website progress and deck count projections preserve owner, champion and slot provenance',()=>{
+  const career={player_id:42,champion_stats:[{champion_id:2205,queue_id:486,wins:7,losses:3,kills:24,deaths:10,assists:12}],
+    champions:[{champion_id:2205}],matches:[{match_id:109,queue_id:486,champion_id:2205,entry_datetime}],
+    mastery:{available:true,status:'available',champions:[{player_id:42,champion_id:2205,level:65,xp:40726000,played_seconds:76800,skin_id:4432}]}};
+  const source={...marks,player_id:42,row_count:1,career};
+  const mapped=normalizeCareer(career,source);
+  assert.equal(mapped.matches[0].champion_id,2205);
+  assert.equal(mapped.mastery.champions[0].played_seconds,76800);
+  assert.equal(mapped.mastery.champions[0].skin_id,4432);
+  assert.equal(mapped.champion_stats[0].kda,3);
+  career.mastery.champions[0].player_id=48;
+  assert.throws(()=>normalizeCareer(career,source),/owner/);
+  const decks={...marks,player:{id:42},loadout_count:1,loadouts:[{loadout_id:76,name:'Deck',champion_id:2056,sort_order:3,type_value_id:999,
+    cards:[{id:11302,points:4,player_id:42},{id:11302,points:null}]}]};
+  const deck=normalizeLoadouts(decks,42).loadouts[0];
+  assert.deepEqual(deck.cards.map(c=>c.points),[4,null]);
+  assert.equal(deck.legendary_item_id,null);
+  assert.equal(deck.sort_order,3);
+  decks.loadouts[0].cards[0].player_id=41;
+  assert.throws(()=>normalizeLoadouts(decks,42),/owner/);
+});
+
+test('live snapshots restore native levels, platform and mastery only for the matching public player',async()=>{
+  const src=matchData().matches[0];
+  src.match.match_id=Number(id);
+  for(const row of src.players){
+    row.match_id=Number(id);
+    row.talents=[];row.cards=[];row.items=[];
+  }
+  const player=src.players[1];
+  player.profile_snapshot={source:'mcts',player_id:player.player_id,champion_id:player.champion_id,
+    level:338,region:'Europe',platform:'Steam',mastery_level:72,mastery_xp:47512345,
+    kbm_tier:26,kbm_rank:87,kbm_points:0,cheater:true,verified:true,extra:'excluded'};
+  player.damage_bot=7;player.in_hand_damage=60;
+  const response=normalizeDetail(src,Number(id)),row=response.matches[0].players[1];
+  assert.equal(row.profile_snapshot.level,338);
+  assert.equal(row.profile_snapshot.platform,'Steam');
+  assert.equal(row.profile_snapshot.cheater,undefined);
+  assert.equal(row.profile_snapshot.verified,undefined);
+  assert.equal(row.damage_breakdown_available,true);
+  assert.equal(row.damage_done_in_hand,60);
+  const {host,rendered,requests}=await visit({response,identity:{user:{id:3,linked_player_id:42}}});
+  assert.equal(requests.length,1);
+  assert.match(rendered[0],/338/);
+  assert.match(rendered[0],/Platform_Steam/);
+  assert.ok(host.querySelector('.match-matchup').byText('47512345'));
+  assert.ok(host.querySelector('.match-statistics').byText('Bot damage'));
+  player.profile_snapshot.champion_id+=1;
+  assert.throws(()=>normalizeDetail(src,Number(id)),/snapshot/);
+  player.profile_snapshot.champion_id=player.champion_id;
+  player.profile_snapshot.player_id+=1;
+  assert.throws(()=>normalizeDetail(src,Number(id)),/owner/);
+  delete player.profile_snapshot;
+  src.players[0].profile_snapshot={source:'mcts',player_id:0};
+  assert.throws(()=>normalizeDetail(src,Number(id)),/snapshot/);
 });
 
 test('verified rates use match duration for every player and preserve missing counters', async () => {
