@@ -11,7 +11,8 @@
  *       GET /players/{id}/mcts-profile
  */
 import { createServer } from "node:http";
-import { readFileSync } from "node:fs";
+import { DATA_STATUS, factPlayerFor, MCTS_CAREER_ROW_FIELDS } from "./mcts-live-data.mjs";
+export { DATA_STATUS, factPlayerFor, MCTS_CAREER_ROW_FIELDS };
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -35,13 +36,6 @@ const RANKED_SIEGE_QUEUE_ID = 486;
 const TALENT_REFERENCE = "public/data/paladins-talent-reference.json";
 const CARD_REFERENCE = "public/data/paladins-card-reference.json";
 const ITEM_REFERENCE = "public/data/paladins-items-reference.json";
-
-export const DATA_STATUS = Object.freeze({
-  source: "mcts",
-  stats_eligible: false,
-  authoritative: false,
-  provisional: true,
-});
 
 const PROFILE_SERVED = Object.freeze({
   "player.id": `${API}:1004`,
@@ -266,46 +260,6 @@ const MCTS_IDENTITY_FIELDS = Object.freeze([
  * `player_id`, which is the route's own subject.
  * refs: migrations: 302_mcts_match_history.sql (mcts_player_champion_stats)
  */
-export const MCTS_CAREER_ROW_FIELDS = Object.freeze([
-  "queue_id",
-  "champion_id",
-  "champion_resolved_id",
-  "champion_name",
-  "wins",
-  "losses",
-  "kills",
-  "deaths",
-  "assists",
-  "minion_kills",
-  "building_kills",
-  "camps_cleared",
-  "distance_traveled",
-  "accolade_hold_the_line",
-  "accolade_no_scope",
-  "accolade_obj_steal",
-  "accolade_revenge",
-  "accolade_tower_dive",
-  "kills_single",
-  "kills_double",
-  "kills_triple",
-  "kills_quadra",
-  "kills_penta",
-  "kills_first_blood",
-  "kills_fire_giant",
-  "kills_gold_fury",
-  "kills_phoenix",
-  "kills_siege_juggernaut",
-  "kills_wild_juggernaut",
-  "kills_bull_king",
-  "spree_killing",
-  "spree_rampage",
-  "spree_unstoppable",
-  "spree_godlike",
-  "spree_immortal",
-  "spree_divine",
-  "spree_shutdown",
-]);
-
 /**
  * Imported match columns, in capture order. `paladinscat_match` and
  * `private_player_id` are served as captured: `false` and `null` are genuine
@@ -428,40 +382,6 @@ function positiveInteger(value) {
 }
 
 /**
- * Load one checked-in reference table keyed by game id.
- * Contract: reads `public/data` at module load; a missing or malformed file
- * throws instead of serving an id with an invented label. No network access.
- * refs: public/data/paladins-*-reference.json
- * I/O types: `relativePath: string -> Map<number, object>`.
- */
-function loadReferenceTable(relativePath) {
-  const rows = JSON.parse(readFileSync(new URL(`../${relativePath}`, import.meta.url), "utf8"));
-  return new Map(rows.map((row) => [Number(row.id), row]));
-}
-
-const TALENTS_BY_ID = loadReferenceTable(TALENT_REFERENCE);
-const CARDS_BY_ID = loadReferenceTable(CARD_REFERENCE);
-const ITEMS_BY_ID = loadReferenceTable(ITEM_REFERENCE);
-
-/**
- * Resolve one reference row for a captured id, rejecting a champion mismatch.
- * Contract: returns null for an unknown id, or when the reference row names a
- * positive championId that contradicts the captured champion_id, so the caller
- * keeps the captured id without a label it cannot prove.
- * refs: public/data/paladins-{talent,card,item}-reference.json
- * I/O types: `table: Map<number, object>, id: number, championId: number -> object | null`.
- */
-function referenceEntry(table, id, championId) {
-  if (!Number.isSafeInteger(id) || id <= 0) return null;
-  const entry = table.get(id);
-  if (!entry) return null;
-  const entryChampion = Number(entry.championId);
-  if (Number.isSafeInteger(championId) && championId > 0
-    && Number.isSafeInteger(entryChampion) && entryChampion > 0 && entryChampion !== championId) return null;
-  return entry;
-}
-
-/**
  * Derive each player's 1-based party badge ordinal for one match.
  * Contract: a badge exists only for a `(task_force, party_id)` group of two or
  * more players, because a badge marks a group, not a party id. Ordinals are
@@ -565,98 +485,6 @@ function mapTalents(row) {
   if (Array.isArray(row.talents)) return row.talents.map((talent) => ({ talent_id: Number(talent.talent_id) }));
   if (row.talent_id != null) return [{ talent_id: Number(row.talent_id) }];
   return [];
-}
-
-/** First usable captured talent id: array entry first, scalar as the fallback. */
-function capturedTalentId(row) {
-  if (Array.isArray(row.talents)) {
-    const entry = row.talents.find((talent) => positiveInteger(talent?.talent_id));
-    if (entry) return entry.talent_id;
-  }
-  return row.talent_id;
-}
-
-/**
- * Build one fact talent entry, resolving the name and icon from the reference.
- * Contract: the captured id is always kept; an unknown id or a champion
- * mismatch leaves the entry with the id only. A missing captured id yields null
- * so the caller omits the entry instead of writing talent_id 0.
- * refs: public/data/paladins-talent-reference.json, scoreboard_contract.rs:124
- * I/O types: `row: object, championId: number -> { talent_id, talent_name?, icon_url? } | null`.
- */
-function factTalent(row, championId) {
-  const talentId = positiveInteger(capturedTalentId(row));
-  if (!talentId) return null;
-  const talent = { talent_id: talentId };
-  const entry = referenceEntry(TALENTS_BY_ID, talentId, championId);
-  if (!entry) return talent;
-  if (typeof entry.name === "string" && entry.name.length) talent.talent_name = entry.name;
-  if (typeof entry.iconUrl === "string" && entry.iconUrl.length) talent.icon_url = entry.iconUrl;
-  return talent;
-}
-
-/**
- * Build the fact card rows, preserving order, multiplicity and level 0.
- * Contract: card_id/card_level are kept verbatim; card_name is added only from
- * a champion-consistent reference row. The original player-level array is not
- * modified.
- * refs: public/data/paladins-card-reference.json, scoreboard_contract.rs:114-120
- * I/O types: `row: object, championId: number -> object[]`.
- */
-function factCards(row, championId) {
-  if (!Array.isArray(row.cards)) return [];
-  return row.cards.map((card) => {
-    const tuple = Array.isArray(card);
-    const cardId = positiveInteger(tuple ? card[0] : card.card_id);
-    const level = tuple ? card[1] : card.card_level;
-    const mapped = {};
-    if (cardId) mapped.card_id = cardId;
-    if (level !== undefined && level !== null && Number.isFinite(Number(level))) mapped.card_level = Number(level);
-    const entry = cardId ? referenceEntry(CARDS_BY_ID, cardId, championId) : null;
-    if (entry && typeof entry.name === "string" && entry.name.length) mapped.card_name = entry.name;
-    return mapped;
-  });
-}
-
-/**
- * Build the fact item rows, deriving the slot from tuple position.
- * Contract: slot is explicit when captured and otherwise the 1-based tuple
- * position; item_id and item_level (including a genuine 0) are preserved;
- * item_name is added only from a known reference row.
- * refs: public/data/paladins-items-reference.json, scoreboard_contract.rs:125-130
- * I/O types: `row: object -> object[]`.
- */
-function factItems(row) {
-  if (!Array.isArray(row.items)) return [];
-  return row.items.map((item, index) => {
-    const tuple = Array.isArray(item);
-    const mapped = { slot: tuple ? index + 1 : Number(item.slot ?? index + 1) };
-    const itemId = positiveInteger(tuple ? item[0] : item.item_id);
-    const level = tuple ? item[1] : item.item_level;
-    if (itemId) mapped.item_id = itemId;
-    if (level !== undefined && level !== null && Number.isFinite(Number(level))) mapped.item_level = Number(level);
-    const entry = itemId ? ITEMS_BY_ID.get(itemId) : null;
-    if (entry && typeof entry.name === "string" && entry.name.length) mapped.item_name = entry.name;
-    return mapped;
-  });
-}
-
-/**
- * Project one player's loadout into the matches[].fact.players shape.
- * Contract: the row is resolved by player_id by the caller, so the projection
- * never depends on array position; the player-level arrays stay untouched.
- * refs: scoreboard_contract.rs:90,114-130
- * I/O types: `player: { player_id }, row: object -> { player_id, talents, cards, items }`.
- */
-export function factPlayerFor(player, row) {
-  const championId = positiveInteger(row.champion_id);
-  const talent = factTalent(row, championId);
-  return {
-    player_id: player.player_id,
-    talents: talent ? [talent] : [],
-    cards: factCards(row, championId),
-    items: factItems(row),
-  };
 }
 
 function mapMatchPlayer(row) {

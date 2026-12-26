@@ -303,3 +303,61 @@ test("Tempest is an explicit control, never a live substitute", {
   assert.equal(calls.length, 0);
   assert.equal((await get("/matches/" + matchId)).status, 502);
 });
+
+test("the public dashboard uses session-backed live reads and preserves the grant and source", async t => {
+  t.mock.method(globalThis, "fetch", async path => ({
+    ok: true, json: () => JSON.parse(readFileSync(new URL("../public" + path, import.meta.url), "utf8")),
+  }));
+  const { websiteRead } = await import("../public/app/discovery-mcts-live.mjs");
+  const marks = { source: "mcts", stats_eligible: false, authoritative: false, provisional: true };
+  const access = { remaining: 6 };
+  const profile = "/players/" + id;
+  const game = detail();
+  game.match = { ...marks, ...game.match, duration_seconds: null };
+  game.players = game.players.map((player, index) => {
+    const { access: discarded, ...values } = player;
+    assert.ok(discarded);
+    return { ...marks, ...values, roster_slot: index+1, match_id: mid, win_status: index < 5 ? "Winner" : "Loser" };
+  });
+  Object.assign(game.players[9], { player_id: 0, player_name: "Private", private_slot: 10, party_id: null });
+  const fact = { ...marks, ...game, bans: null };
+  const item = { ...fact, fact: structuredClone(fact), dataStatus: { source: "mcts", reason: "native_match_rows", status: "partial" } };
+  const responses = {
+    [profile]: { ...marks, ...identity, access },
+    [profile+"/matches"]: [{ ...marks, ...row }],
+    [profile+"/champions"]: { ...marks, player_id: id, access, career: { player_id: id,
+      champion_stats: [424,486].map(queue_id => ({ queue_id, champion_id: 2092, wins: 1, losses: 2, kills: 9, deaths: 5, assists: 8 })),
+      champions: [], matches: [], mastery: { available: false } } },
+    [profile+"/loadouts"]: { ...marks, player: { id }, loadout_count: 0, loadouts: [], access },
+    ["/matches/"+mid]: { ...marks, count: 1, matches: [item], access },
+  };
+  delete responses[profile+"/matches"][0].provisional;
+  const paths = [];
+  const get = async path => {
+    paths.push(path);
+    assert.match(path, /\?source=mcts&live=1(?:&limit=50&offset=0)?$/);
+    return responses[path.split("?")[0]];
+  };
+  const read = path => websiteRead(get, path, archive);
+  assert.equal(archive.mctsProfile(await read(profile), id).name, "public");
+  assert.equal((await read(profile+"/matches?limit=50&offset=0")).length, 1);
+  assert.equal(paths.at(-1), profile+"/matches?source=mcts&live=1&limit=50&offset=0");
+  const career = await read(profile+"/mcts-profile");
+  assert.deepEqual(career.champion_stats.map(r => [r.queue_id, r.kda]), [[424,2.6],[486,2.6]]);
+  assert.deepEqual((await read(profile+"/loadouts")).loadouts, []);
+  const route = "/matches/"+mid+"?source=mcts&player="+id;
+  const result = await read(route);
+  archive.mctsMatchDetail(result, mid);
+  assert.equal(result.matches[0].match.duration_seconds, 1198);
+  assert.equal(result.matches[0].players[9].private_slot, 10);
+  assert.deepEqual(result.access, access);
+  responses[profile+"/matches"][0].kills++;
+  assert.equal((await read(route)).matches[0].match.duration_seconds, null);
+  item.fact.players[9].player_id = 111;
+  await assert.rejects(read(route), /scoreboard/);
+  responses[profile].source = "direct";
+  await assert.rejects(read(profile), /source/);
+  responses[profile+"/champions"].career.player_id++;
+  await assert.rejects(read(profile+"/mcts-profile"), /mismatch/);
+  await assert.rejects(read(profile+"/mcts-profile?reference=capture"), /Invalid live/);
+});

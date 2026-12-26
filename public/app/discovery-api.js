@@ -85,7 +85,16 @@
   // Some source-owned widgets contain their own API client. One document-scoped
   // boundary keeps those requests on the same contract as DiscoveryApp.
   window.fetch = publicFetch;
-  const mctsPreview = typeof document !== 'undefined' &&
-    document.querySelector?.('meta[name="pc-data-source"]')?.content === 'mcts-preview';
-  window.DiscoveryApi = Object.freeze({ url, path, fetch: publicFetch, outageDecision, hirezOutage, mctsPreview });
+  const provider = typeof document !== 'undefined' &&
+    document.querySelector?.('meta[name="pc-data-source"]')?.content;
+  const mctsPreview = provider === 'mcts-preview' || provider === 'mcts-live';
+  const loadMcts = () => import('./discovery-mcts-live.mjs?v=1');
+  const mctsRead = provider === 'mcts-live'
+    ? async (get, route) => (await loadMcts()).websiteRead(get, route)
+    : null;
+  // Start loading the mapper while the rest of the dashboard initializes.
+  if (mctsRead && /^\/(?:players|matches)\/[1-9]\d*(?:\/|$)/.test(location.pathname)) {
+    void loadMcts().catch(() => {});
+  }
+  window.DiscoveryApi = Object.freeze({ url, path, fetch: publicFetch, outageDecision, hirezOutage, mctsPreview, mctsRead });
 })();

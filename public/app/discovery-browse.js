@@ -245,8 +245,9 @@
         const endpoint = preview ? window.DiscoveryArchive.mctsMatch(id) + (context ? '&' + context : '') : window.DiscoveryArchive.match(id,older);
         // An upstream 502 can arrive before the lazy scoreboard module. Wait
         // for its import and the viewer identity before choosing a renderer.
+        const get = (route, timeoutMs=130000) => A.request(route,{timeoutMs,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(timeoutMs)])});
         const [response,identity] = await Promise.all([
-          A.request(endpoint,{timeoutMs:130000,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(130000)])})
+          (preview && window.DiscoveryApi?.mctsRead ? window.DiscoveryApi.mctsRead(get,endpoint) : get(endpoint))
             .then(raw=>({raw}),error=>({error})),
           A.getUser(true),loadScoreboard()
         ]);

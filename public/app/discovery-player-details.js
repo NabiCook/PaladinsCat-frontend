@@ -1032,7 +1032,8 @@
   const previewRequests=new Map();
   async function previewRead(path) {
     if(previewRequests.has(path))return previewRequests.get(path);
-    const read=()=>App.request(path,{timeoutMs:30000,retries:0});
+    const get=route=>App.request(route,{timeoutMs:30000,retries:0});
+    const read=()=>window.DiscoveryApi?.mctsRead ? window.DiscoveryApi.mctsRead(get,path) : get(path);
     const request=read().catch(error=>{
       // On a player switch the relay sometimes refuses a read before
       // returning any identity. Repeat that exact refusal once. A returned

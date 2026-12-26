@@ -136,7 +136,7 @@ async function spaDocumentResponse(request: NextRequest, headers?: Headers): Pro
   if (process.env.NODE_ENV === "development" && process.env.PALADINSCAT_MCTS_PREVIEW === "1") {
     // The same origin may have served the ordinary API shell earlier.
     const shell = readFileSync("public/app/index.html", "utf8")
-      .replace("<head>", '<head><meta name="pc-data-source" content="mcts-preview">')
+      .replace('content="mcts-live"', 'content="mcts-preview"')
       .replace(/(\/app\/discovery-(?:api|archive|player-details|match-features|browse)\.js\?)/g, "$1mctsPreview=3&");
     return new NextResponse(request.method === "HEAD" ? null : shell, {
       headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store" },
