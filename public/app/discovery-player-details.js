@@ -587,6 +587,20 @@
               grid.append(cell);
             }
             details.append(grid);
+            // Legacy wire names have no verified Paladins labels or aggregation rules.
+            // Keep the original values per champion and queue, outside the career totals.
+            const fields=sourceCounters.filter(key=>counter(queue[key])!=null&&queue[key]!==0xffffffff);
+            if(fields.length){
+              const source=n('details'),body=n('div','players-champion-metric-grid');
+              source.append(n('summary','players-inline-link','MCTS · '+privateQueueName(queue)));
+              for(const key of fields){
+                const cell=n('span');
+                cell.append(n('code','',key+' '),document.createTextNode(fmt(queue[key])));
+                body.append(cell);
+              }
+              source.append(body);
+              details.append(source);
+            }
           }
           const progress=mastery.get(row.champion_id);
           for(const [key,fallback,value] of [
@@ -1179,6 +1193,8 @@
     ctx.main.append(ctx.body);
     failure(ctx.body,error?.data?.reason==='source_private_profile'?{status:404}:error);
   }
+  const sourceCounters=['distance_traveled','kills_fire_giant','kills_gold_fury','kills_phoenix',
+    'kills_siege_juggernaut','kills_wild_juggernaut','kills_bull_king'];
   const extraCounters=[
     ['kills_first_blood','firstBlood','First blood'],['kills_double','doubleKills','Double kills'],
     ['kills_triple','tripleKills','Triple kills'],['kills_quadra','quadraKill','Quadra kills'],

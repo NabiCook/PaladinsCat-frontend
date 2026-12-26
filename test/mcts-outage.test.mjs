@@ -1185,7 +1185,7 @@ test('native charts and history keep real links, missing stats and explicit olde
 
 test('career sorts filtered champion totals from raw counters and splits individual queues on request', async () => {
   const career = { player_id: Number(PID), champion_stats: [
-    { champion_id: 2479, queue_id: 424, wins: 7, losses: 3, kills: 40, deaths: 30, assists: 60, kills_double: 4, kills_first_blood: 0, kda: 99, win_rate: 0.01 },
+    { champion_id: 2479, queue_id: 424, wins: 7, losses: 3, kills: 40, deaths: 30, assists: 60, kills_double: 4, kills_first_blood: 0, kills_fire_giant: 17, kills_wild_juggernaut: 4294967295, kda: 99, win_rate: 0.01 },
     { champion_id: 2479, queue_id: 486, wins: 0, losses: 2, kills: 0, deaths: 10, assists: 20, kills_double: 0, kills_first_blood: 0 },
     { champion_id: 2056, queue_id: 428, wins: 5, losses: 0, kills: null, deaths: 0, assists: 12, kills_double: null, kills_first_blood: 0 },
   ] };
@@ -1208,6 +1208,8 @@ test('career sorts filtered champion totals from raw counters and splits individ
   detail.dispatchEvent({ type: 'toggle' });
   const expanded = () => queryAll(page, '.players-champion-detail-row').find(row => !row.hidden);
   assert.match(expanded().textContent, /Double kills 4/);
+  assert.match(expanded().textContent, /MCTS · Casual Siegekills_fire_giant 17/);
+  assert.doesNotMatch(expanded().textContent, /4294967295|kills_wild_juggernaut/);
   assert.doesNotMatch(expanded().textContent, /First blood/);
   assert.match(expanded().textContent, /Casual SiegeWins \/ losses 7 \/ 3Win rate 70%K \/ D \/ A 40 \/ 30 \/ 60KDA 2\.33/);
   assert.match(expanded().textContent, /Ranked SiegeWins \/ losses 0 \/ 2Win rate 0%K \/ D \/ A 0 \/ 10 \/ 20KDA 1\.00/);
@@ -1227,7 +1229,7 @@ test('career sorts filtered champion totals from raw counters and splits individ
   single.open = true;
   single.dispatchEvent({ type: 'toggle' });
   assert.match(expanded().textContent, /Double kills 0/);
-  assert.doesNotMatch(expanded().textContent, /First blood|Casual Siege/);
+  assert.doesNotMatch(expanded().textContent, /First blood|Casual Siege|kills_fire_giant/);
   change(0, 'all');
   change(1, '428');
   assert.equal(tableRows()[0][0], 'Pip');

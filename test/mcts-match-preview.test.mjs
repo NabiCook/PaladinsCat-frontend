@@ -206,12 +206,14 @@ test('local adapter resolves catalog IDs, normalizes fact slots, and renders win
 });
 
 test('website progress and deck count projections preserve owner, champion and slot provenance',()=>{
-  const career={player_id:42,champion_stats:[{champion_id:2205,queue_id:486,wins:7,losses:3,kills:24,deaths:10,assists:12}],
-    champions:[{champion_id:2205}],matches:[{match_id:109,queue_id:486,champion_id:2205,entry_datetime}],
+  const career={player_id:42,champion_stats:[{champion_id:2205,queue_id:486,wins:7,losses:3,kills:24,deaths:10,assists:12,kills_wild_juggernaut:4294967295}],
+    champions:[{champion_id:2205}],matches:[{match_id:109,queue_id:486,champion_id:2205,map_instance_id:31348670715,entry_datetime}],
     mastery:{available:true,status:'available',champions:[{player_id:42,champion_id:2205,level:65,xp:40726000,played_seconds:76800,skin_id:4432}]}};
   const source={...marks,player_id:42,row_count:1,career};
   const mapped=normalizeCareer(career,source);
   assert.equal(mapped.matches[0].champion_id,2205);
+  assert.equal(mapped.matches[0].map_instance_id,31348670715);
+  assert.equal(mapped.champion_stats[0].kills_wild_juggernaut,null);
   assert.equal(mapped.mastery.champions[0].played_seconds,76800);
   assert.equal(mapped.mastery.champions[0].skin_id,4432);
   assert.equal(mapped.champion_stats[0].kda,3);

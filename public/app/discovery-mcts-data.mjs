@@ -220,7 +220,11 @@ export function createMctsProjection({champions, cards, talents, items}) {
       if (seen.has(key)) throw new Error("Repeated champion in one queue");
       seen.add(key);
       const stat = {};
-      for (const field of MCTS_CAREER_ROW_FIELDS) if (field !== "champion_name") stat[field] = nullable(row[field]);
+      for (const field of MCTS_CAREER_ROW_FIELDS) {
+        if (field === "champion_name") continue;
+        const value = nullable(row[field]);
+        stat[field] = value === 0xffffffff ? null : value;
+      }
       stat.champion_name = championName(stat.champion_resolved_id || id, row.champion_name);
       stat.games = stat.wins == null || stat.losses == null ? null : integer(stat.wins + stat.losses);
       stat.kda = kda(stat);
@@ -243,6 +247,8 @@ export function createMctsProjection({champions, cards, talents, items}) {
       checkOwner(source.career.matches[i], playerId);
       return { match_id: integer(event.match_id, 1), queue_id: integer(event.queue_id, 1),
         ...(event.champion_id != null && {champion_id: integer(event.champion_id, 1)}),
+        // An instance identifies one run of a map. It cannot name the arena.
+        ...(event.map_instance_id != null && {map_instance_id: integer(event.map_instance_id)}),
         entry_datetime: utc(event.entry_datetime) };
     });
     if (new Set(matches.map(row => row.match_id)).size !== matches.length) throw new Error("Repeated career event");
