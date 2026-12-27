@@ -940,8 +940,24 @@ const previewCareer = previewBase + '/mcts-profile';
 const previewMatches = previewBase + '/matches?limit=25&offset=0';
 const valuesOf = (host, selector = 'dd') => queryAll(host, selector).map(cell => cell.textContent);
 
-test('MCTS reuses the account, ranked and trend components, with exact queue totals and no API reads', async () => {
-  const { app, ctl } = previewSpa({ [previewHistory]: previewRows });
+test('profile overview defers the 50-match history request until the existing Matches tab is opened', async () => {
+  const career = { player_id: Number(PID), champion_stats: [] };
+  const { app } = previewSpa({ [previewCareer]: career, [previewHistory]: previewRows, [previewMatches]: previewRows });
+  app.navigate(previewBase);
+  await settle(8);
+  const overview = app.requests.map(request => request.input);
+  app.navigate(previewBase + '/matches');
+  await settle(8);
+  assert.deepEqual([overview, app.requests.slice(overview.length).map(request => request.input)],
+    [[previewBase, previewCareer], [previewBase, previewMatches]]);
+});
+
+test('MCTS reuses the account, ranked and trend components, with exact queue totals and no API reads after Matches opens', async () => {
+  const { app, ctl } = previewSpa({ [previewHistory]: previewRows, [previewMatches]: previewRows, [previewCareer]: { player_id: Number(PID), champion_stats: [] } });
+  app.navigate(previewBase);
+  await settle(8);
+  app.navigate(previewBase + '/matches');
+  await settle(8);
   app.navigate(previewBase);
   await settle(8);
   const page = app.page('player-' + PID + '-overview');
@@ -967,7 +983,7 @@ test('MCTS reuses the account, ranked and trend components, with exact queue tot
   assert.deepEqual(valuesOf(trend, 'td'), [String(1/26), '1']);
   assert.equal(queryAll(trend, 'circle').length, 1);
   assert.equal(ctl.statusCalls, 0);
-  assert.deepEqual(app.requests.map(request => request.input), [previewBase, previewHistory, previewCareer]);
+  assert.deepEqual(app.requests.map(request => request.input), [previewBase, previewCareer, previewBase, previewMatches, previewBase, previewHistory, previewCareer]);
 });
 
 test('live overview keeps current and peak tiers distinct from career and excludes custom results from totals', async () => {
@@ -979,6 +995,10 @@ test('live overview keeps current and peak tiers distinct from career and exclud
     kbm_last_played: '2025-02-02T18:00:00Z', kbm_recommended_tier: 21 });
   const history = [{...previewRows[0], map: 'Throne', stats_kept: false}, previewRows[1]];
   const {app} = previewSpa({[previewBase]:profile,[previewHistory]:history,[previewMatches]:history});
+  app.navigate(previewBase);
+  await settle(8);
+  app.navigate(previewBase + '/matches');
+  await settle(8);
   app.navigate(previewBase);
   await settle(8);
   const page = app.page('player-' + PID + '-overview');
@@ -1000,7 +1020,11 @@ test('MCTS uses the same Master and Grandmaster leaderboard boundaries as tier-u
   for(const [position,expected,rank] of [[1,'Grandmaster','#1'],[100,'Grandmaster','#100'],[101,'Master','#1'],[0,'Master','—']]){
     const profile=markedProfile();
     Object.assign(profile.player,{kbm_tier:26,kbm_rank:position,champion_xp:32456,battle_pass_xp:31,streaming:true,dnd:true,clan_name:"Team",clan_tag:"TAG",clan_points:67000});
-    const {app}=previewSpa({[previewBase]:profile,[previewHistory]:previewRows});
+    const {app}=previewSpa({[previewBase]:profile,[previewHistory]:previewRows,[previewMatches]:previewRows});
+    app.navigate(previewBase);
+    await settle(8);
+    app.navigate(previewBase + '/matches');
+    await settle(8);
     app.navigate(previewBase);
     await settle(8);
     const page=app.page('player-'+PID+'-overview'),heading=queryOne(page,'.players-profile-ranked');
@@ -1092,6 +1116,10 @@ test('pooled KDA includes deathless contributions, ignores dodges and never divi
   const { app } = previewSpa({ [previewHistory]: history, [previewMatches]: history });
   app.navigate(previewBase);
   await settle(8);
+  app.navigate(previewBase + '/matches');
+  await settle(8);
+  app.navigate(previewBase);
+  await settle(8);
   const page = app.page('player-' + PID + '-overview');
   const card = queryOne(page, '.players-profile-account');
   assert.deepEqual(valuesOf(card).slice(0, 4), ['8', '3', '10', '4.33']);
@@ -1146,7 +1174,7 @@ test('only a transient identity refusal is retried once and the returned identit
     assert.equal(reads, count);
     const page = app.page('player-' + PID + '-overview');
     assert.equal(page.textContent.includes('NabiCookTV'), kind === 'recover');
-    assert.equal(app.requests.some(request => request.input === previewHistory), kind === 'recover');
+    assert.equal(app.requests.some(request => request.input === previewCareer), kind === 'recover');
   }
 });
 
@@ -1172,7 +1200,11 @@ test('detail metrics require matching owner, match, team, champion, queue and du
     { ...rows[0], damage: 20000, healing: 0, shielding: 6260, healing_self: 313, time_in_match: 500 },
     { ...rows[1], damage: 30000, shielding: 9900, champion_id: 9999 },
   ] };
-  const { app } = previewSpa({ [previewBase]: player, [previewHistory]: rows });
+  const { app } = previewSpa({ [previewBase]: player, [previewHistory]: rows, [previewMatches]: rows });
+  app.navigate(previewBase);
+  await settle(8);
+  app.navigate(previewBase + '/matches');
+  await settle(8);
   app.navigate(previewBase);
   await settle(8);
   const page = app.page('player-' + PID + '-overview');
@@ -1404,7 +1436,7 @@ test('the local hero mounts ahead of a slow section, shares pending reads, and c
   assert.equal(queryAll(page, 'table').length, 0);
   app.navigate(previewBase);
   await settle(5);
-  assert.deepEqual(app.requests.map(entry => entry.input), [previewBase, previewHistory, previewCareer, previewBase]);
+  assert.deepEqual(app.requests.map(entry => entry.input), [previewBase, previewCareer, previewBase]);
   reject(Object.assign(new Error('Access denied'), { status: 403 }));
   await settle(5);
   assert.doesNotMatch(page.textContent, /NabiCookTV/);
@@ -1412,13 +1444,16 @@ test('the local hero mounts ahead of a slow section, shares pending reads, and c
 });
 
 test('empty and unavailable sections preserve identity, failed revalidation drops old results and suppresses dependent reads', async () => {
-  const { app } = previewSpa({ [previewHistory]: [] });
+  const emptyCareer = { player_id: Number(PID), champion_stats: [] };
+  const { app } = previewSpa({ [previewCareer]: emptyCareer, [previewMatches]: [] });
   app.navigate(previewBase);
   await settle(8);
   const page = app.page('player-' + PID + '-overview');
   assert.match(page.textContent, /NabiCookTV/);
   assert.match(page.textContent, /No trend data available/);
-  app.setResponder(dataResponder({ [previewBase]: markedProfile(), [previewHistory]: [historyEntry(87, { player_id: 99 })] }));
+  app.navigate(previewBase + '/matches');
+  await settle(8);
+  app.setResponder(dataResponder({ [previewBase]: markedProfile(), [previewHistory]: [historyEntry(87, { player_id: 99 })], [previewCareer]: emptyCareer }));
   app.navigate(previewBase);
   await settle(8);
   assert.match(page.textContent, /NabiCookTV/);
@@ -1429,7 +1464,7 @@ test('empty and unavailable sections preserve identity, failed revalidation drop
   await settle(8);
   assert.doesNotMatch(page.textContent, /Suppressed|NabiCookTV/);
   assert.match(page.textContent, /appropriate access/);
-  assert.deepEqual(app.requests.map(request => request.input), [previewBase, previewHistory, previewCareer, previewBase, previewHistory, previewCareer, previewBase]);
+  assert.deepEqual(app.requests.map(request => request.input), [previewBase, previewCareer, previewBase, previewMatches, previewBase, previewHistory, previewCareer, previewBase]);
 });
 
 test('archive precedence: canonical archive route reads the archive under a global profile outage', async () => {

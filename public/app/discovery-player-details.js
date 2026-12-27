@@ -959,6 +959,9 @@
     const load=async()=>{
       controller?.abort();controller=new AbortController();
       const current=++sequence;
+      // Overview has no preloaded match window; opening the Matches tab owns
+      // that 50-event read. Keep the existing empty state until it exists.
+      if(mctsMode()&&!ctx.mctsHistory){state(output,tr('playerTrends.empty','No trend data available.'));return;}
       state(output,tr('generated.players.loading','Loading…'));
       try{
         if(mctsMode()&&!source){
@@ -984,7 +987,7 @@
     else {left.append(profileAccount(player));right.append(profileRanked(player,raw));}
     const access=raw.access??player.access;if(access&&access.fullAccess===false)left.append(n('p','players-note',ui('discovery.players.limitedProfile','This profile has limited access. Sign in and complete the required account verification for full statistics.')));
     left.append(profileTrends(ctx,id));
-    if(mctsMode())left.append(profileRecentMatches(ctx,id,false,null,true));
+    if(mctsMode()&&ctx.mctsHistory)left.append(profileRecentMatches(ctx,id,false,null,true));
   }
   // Paladins account level from XP: T(L) = 10,000 x L x (L+3) XP to reach L+1.
   // level = 1 + floor((sqrt(9 + xp/2500) - 3) / 2), capped at 999.
@@ -1166,6 +1169,7 @@
   // The local relay serves normal public URLs. Recheck the identity on each visit and
   // coalesce in-flight reads only. Filters operate on this view's validated snapshot.
   const previewRequests=new Map();
+  const openedMatchTabs=new Set();
   async function previewRead(path) {
     if(previewRequests.has(path))return previewRequests.get(path);
     const get=route=>App.request(route,{timeoutMs:30000,retries:0});
@@ -1376,12 +1380,18 @@
 
     };
     const recent=tr('generated.players.recentMatches','Recent matches');
-    paint([],tr('generated.players.loading','Loading…'));
     const refused=error=>{if(previewDenied(error))clearPreview(ctx,id,error);};
-    void mctsRecent(ctx,id).then(rows=>paint(rows,recent),error=>{
-      refused(error);
-      paint([],tr('discovery.players.loadFailed','This section could not be loaded.'));
-    });
+    if(openedMatchTabs.has(id)){
+      paint([],tr('generated.players.loading','Loading…'));
+      void mctsRecent(ctx,id).then(rows=>paint(rows,recent),error=>{
+        refused(error);
+        paint([],tr('discovery.players.loadFailed','This section could not be loaded.'));
+      });
+    }else{
+      account=profileAccount(player);
+      left.append(account);
+      right.append(profileRanked(player,raw));
+    }
     // The full career always supersedes a partial recent window. Never combine them.
     void mctsCareer(id,url,null).then(rows=>{
       if(!rows.length)return;
@@ -1495,6 +1505,7 @@
     if(!child) {
       renderProfileOverview(ctx,id,raw,player);
     } else if(child==='matches') {
+      openedMatchTabs.add(id);
       ctx.body.append(profileRecentMatches(ctx,id));
     } else if(child==='champions') {
       await championsView(ctx,id,url);
