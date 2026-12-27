@@ -974,7 +974,9 @@ test('live overview keeps current and peak tiers distinct from career and exclud
   const profile = markedProfile();
   Object.assign(profile.player, { region: 'North America', platform: 'Steam · Epic Games',
     total_xp: 204414585, kbm_tier: 19, kbm_peak_tier: 25, kbm_points: 92,
-    kbm_wins: 453, kbm_losses: 443, kbm_rank: 141, kbm_dodges: 4 });
+    kbm_wins: 453, kbm_losses: 443, kbm_rank: 141, kbm_dodges: 4,
+    kbm_prev_rank: 137, kbm_trend: -12, kbm_matches_in_tier: 28, kbm_region_id: 2,
+    kbm_last_played: '2025-02-02T18:00:00Z', kbm_recommended_tier: 21 });
   const history = [{...previewRows[0], map: 'Throne', stats_kept: false}, previewRows[1]];
   const {app} = previewSpa({[previewBase]:profile,[previewHistory]:history,[previewMatches]:history});
   app.navigate(previewBase);
@@ -987,7 +989,7 @@ test('live overview keeps current and peak tiers distinct from career and exclud
   assert.match(card.textContent,/Steam · Epic Games/);
   assert.deepEqual(valuesOf(card).slice(0,4),['8','2','4','5.00']);
   const rank = queryOne(page,'.players-profile-ranked');
-  for(const token of ['Platinum II','Diamond I','92 TP','#141','453','443']) assert.ok(rank.textContent.includes(token),token);
+  for(const token of ['Platinum II','Diamond I','92 TP','#141','453','443','#137','-12 TP','Matches in tier28','Europe','Recommended tierDiamond V',String(new Date('2025-02-02T18:00:00Z'))]) assert.ok(rank.textContent.includes(token),token);
   app.navigate(previewBase+'/matches');
   await settle(8);
   const matches = app.page('player-' + PID + '-matches');

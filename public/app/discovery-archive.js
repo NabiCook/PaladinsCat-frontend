@@ -37,12 +37,13 @@
       ? Number(player.level) : null;
     const avatar = typeof player.avatar === 'string' && player.avatar.trim() ? player.avatar.trim() : null;
     const identity = { id: String(player.id), name, level, avatar };
-    for (const key of ['region','platform','created_datetime','clan_name','clan_tag']) {
+    for (const key of ['region','platform','created_datetime','clan_name','clan_tag','kbm_last_played']) {
       if (typeof player[key] === 'string' && player[key].trim()) identity[key] = player[key].trim();
     }
-    for (const key of ['total_xp','champion_xp','battle_pass_xp','champion_played_seconds','clan_points','clan_level','played_seconds','kbm_tier','kbm_peak_tier','kbm_rank','kbm_points','kbm_wins','kbm_losses','kbm_dodges']) {
-      if (nonNegativeInteger(player[key]) && (!key.endsWith('tier') || player[key] <= 27)) identity[key] = player[key];
+    for (const key of ['total_xp','champion_xp','battle_pass_xp','champion_played_seconds','clan_points','clan_level','played_seconds','kbm_tier','kbm_peak_tier','kbm_rank','kbm_points','kbm_wins','kbm_losses','kbm_dodges','kbm_recommended_tier','kbm_region_id','kbm_prev_rank','kbm_matches_in_tier']) {
+      if (nonNegativeInteger(player[key]) && (!['kbm_tier','kbm_peak_tier','kbm_recommended_tier'].includes(key) || player[key] <= 27)) identity[key] = player[key];
     }
+    if (Number.isSafeInteger(player.kbm_trend) && player.kbm_trend >= -2147483648 && player.kbm_trend <= 2147483647) identity.kbm_trend = player.kbm_trend;
     if (typeof player.dnd === 'boolean') identity.dnd = player.dnd;
     if (typeof player.streaming === 'boolean') identity.streaming = player.streaming;
     if (typeof player.verified === 'boolean') identity.game_verified = player.verified;

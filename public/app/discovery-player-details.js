@@ -772,11 +772,18 @@
     if(rank.icon){const img=n('img');img.src=rank.icon;img.alt='';identity.append(img);}identity.append(n('strong','',player.mctsSummary&&player.kbm_tier==null?privateQueueName({queue_id:486}):rank.name));if(num(player.kbm_points)>0||(player.mctsSummary&&player.kbm_points===0))identity.append(n('span','players-meta',fmt(player.kbm_points)+' TP'));identity.append(n('span','players-meta',player.mctsSummary&&player.kbm_tier!=null?privateQueueName({queue_id:486}):player.mctsSummary?.label??tr('generated.players.season','Season')+' '+fmt(player.kbm_season)));top.append(identity,details);ranked.append(top);
     const rankedTotals=player.mctsSummary?.ranked;
     if(rankedTotals&&player.kbm_tier==null)identity.append(n('span','players-meta',tr('generated.players.latestRank','Rank tier')+' —'));
-    const hasStandingDetails=[player.kbm_rank,player.kbm_peak_tier,player.kbm_dodges].some(value=>value!=null);
+    const hasStandingDetails=[player.kbm_rank,player.kbm_peak_tier,player.kbm_dodges,player.kbm_prev_rank,player.kbm_trend,
+      player.kbm_matches_in_tier,player.kbm_region_id,player.kbm_last_played,player.kbm_recommended_tier].some(value=>value!=null);
     if(player.mctsSummary&&player.kbm_tier!=null&&hasStandingDetails)profileStats(details,[
       [tr('generated.players.rank','Rank'),player.kbm_rank>0?'#'+fmt(player.kbm_tier===26&&player.kbm_rank>100?player.kbm_rank-100:player.kbm_rank):'—'],
       [tr('generated.players.highestRank','Highest rank'),profileRank(player.kbm_peak_tier,null).name],
-      [tr('generated.players.dodged','Dodged'),fmt(player.kbm_dodges)]
+      [tr('generated.players.dodged','Dodged'),fmt(player.kbm_dodges)],
+      ...(player.kbm_prev_rank>0?[[tr('generated.players.prev','Prev'),'#'+fmt(player.kbm_prev_rank)]]:[]),
+      ...(player.kbm_trend!=null?[[tr('generated.players.trend','Trend'),(player.kbm_trend>0?'+':'')+fmt(player.kbm_trend)+' TP']]:[]),
+      ...(player.kbm_matches_in_tier!=null?[[tr('mctsProfile.matchesInTier','Matches in tier'),fmt(player.kbm_matches_in_tier)]]:[]),
+      ...(player.kbm_region_id>0?[[tr('generated.players.region','Region'),({1:'North America',2:'Europe'})[player.kbm_region_id]||'#'+player.kbm_region_id]]:[]),
+      ...(player.kbm_recommended_tier!=null?[[tr('mctsProfile.recommendedTier','Recommended tier'),profileRank(player.kbm_recommended_tier,null).name]]:[]),
+      ...(Number.isFinite(Date.parse(player.kbm_last_played))?[[tr('generated.players.lastObserved','Last observed'),date(player.kbm_last_played)]]:[])
     ]);
     else if(rankedTotals)profileStats(details,[
       [tr('generated.players.kills','Kills'),fmt(rankedTotals.kills)],
@@ -816,7 +823,7 @@
     return [row.kills,row.deaths,row.assists].every(value=>num(value)!=null)?((num(row.kills)+num(row.assists)/2)/Math.max(num(row.deaths),1)).toFixed(2):'—';
   }
   function profileMatchFlags(row) {const group=n('span','players-profile-match-flags');group._performanceTags=row.performance_tags;return group;}
-  function profileMatchIcon(name) {const normalized=String(name||'').toLowerCase().replace(/[^a-z]/g,''),exceptions={bettylabomba:'BettyLaBomba',bombking:'BombKing',shalin:'ShaLin',maldamba:"Mal'Damba",vii:'VII'},image=n('img');image.src=name?'/images/champions/Champion '+(exceptions[normalized]||String(name).trim())+' Icon.avif':'/images/champions/Champion_Generic_Icon.avif';image.alt='';image.loading='lazy';image.onerror=()=>{image.onerror=null;image.src='/images/champions/Champion_Generic_Icon.avif';};return image;}
+  function profileMatchIcon(name) {const normalized=String(name||'').toLowerCase().replace(/[^a-z]/g,''),exceptions={bettylabomba:'BettyLaBomba',bombking:'BombKing',shalin:'ShaLin',maldamba:"Mal'Damba",vii:'VII'},image=n('img');image.src=normalized?'/images/champions/Champion '+(exceptions[normalized]||String(name).trim())+' Icon.avif':'/images/champions/Champion_Generic_Icon.avif';image.alt='';image.loading='lazy';image.onerror=()=>{image.onerror=null;image.src='/images/champions/Champion_Generic_Icon.avif';};return image;}
   function profileChampionCell(row) {const box=n('span','players-profile-match-champion');box.append(profileMatchIcon(row.champion_name),n('span','',row.champion_name||'—'));return box;}
   function profileMatchResult(row) {if(mctsMode()&&row.dodged)return n('span','players-profile-match-result',tr('generated.players.dodged','Dodged'));const winner=String(row.win_status||'').toLowerCase(),el=n('span','players-profile-match-result',winner==='winner'?tr('generated.players.win','Win'):winner==='loser'?tr('generated.players.loss','Loss'):(row.win_status||'—'));if(winner==='winner'||winner==='loser')el.classList.add('is-'+winner);return el;}
 
