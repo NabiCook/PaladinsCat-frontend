@@ -192,6 +192,10 @@ test('local adapter resolves catalog IDs, normalizes fact slots, and renders win
   }
   Object.assign(source.players[0], { champion_id: 2205, champion_name: null, talents: [{ talent_id: 19292 }],
     cards: [[13316, 5]], items: [[13229, 0]] });
+  for (const [queue_id, ranked] of [[486,true],[428,false],[424,false],[452,false],[469,false],[999999,null]]) {
+    const projected = normalizeDetail({...source,match:{...source.match,queue_id}},Number(id));
+    assert.equal(projected.matches[0].match.is_ranked,ranked);
+  }
   const response = JSON.parse(JSON.stringify(normalizeDetail(source, Number(id))));
   const { host, rendered } = await visit({ response, identity: { id: 3 } });
   assert.equal(rendered.length, 1);

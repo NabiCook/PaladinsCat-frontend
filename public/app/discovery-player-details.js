@@ -509,7 +509,7 @@
         filtered=career.filter(row=>scope==='all'||row.scope===scope);
         const ids=new Set(filtered.map(row=>Number(row.queue_id)));
         if(/^\d{1,9}$/.test(params.get('queue')))ids.add(Number(params.get('queue')));
-        const queues=[...ids].sort((a,b)=>a-b).map(id=>[String(id),privateQueueName({queue_id:id})+(PRIVATE_QUEUES[id]?' #'+id:'')]);
+        const queues=[...ids].sort((a,b)=>a-b).map(id=>[String(id),privateQueueName({queue_id:id})+(PRIVATE_QUEUES[id]||MCTS_QUEUE_LABELS[id]?' #'+id:'')]);
         const queue=option('queue',queueLabel,[['all',privateScopeName(scope)],...queues]);
         filtered=filtered.filter(row=>(queue==='all'||String(row.queue_id)===queue)&&(!role||row.roleKey===role.toLowerCase()));
         min=Number(option('min',tr('generated.players.minimumMatches','Minimum matches'),[0,1,5,10,25,50,100].map(value=>[String(value),fmt(value)])));
@@ -989,7 +989,14 @@
   function privateResult(row){return profileMatchResult({win_status:row.dodged===true?tr('generated.players.dodged','Dodged'):row.win===true?'winner':row.win===false?'loser':''});}
   // Queue registry mirrors paladinscat-wiki/documents/04-game-data/queue-ids.md: id -> [resolved name, scope].
   const PRIVATE_QUEUES={423:['Custom Siege — Stone Keep','special'],424:['Casual Siege','casual'],425:['Siege Training','special'],426:['Custom Siege — Bazaar','special'],427:['Practice','special'],428:['Competitive GamePad','ranked'],429:['Retired queue','special'],430:['Custom Siege — Timber Mill','special'],431:['Custom Siege — Fish Market','special'],432:['Custom Siege — Frozen Guard','special'],433:['Custom Siege — Frog Isle','special'],434:['Shooting Range','special'],437:['Payload','special'],438:['Custom Siege — Jaguar Falls','special'],439:['Custom Siege — Ice Mines','special'],440:['Custom Siege — Serpent Beach','special'],441:['Challenge TP','special'],442:['Challenge FP','special'],443:['Challenge IP','special'],444:['Tutorial','special'],446:['PvE — Hands That Bind','special'],447:['PvE — Los Pollos Fernandos','special'],448:['PvE — High Rollers','special'],449:['PvE — HnS','special'],450:['PvE — Leap Frogs','special'],451:['PvE — Survival','special'],452:['Casual Onslaught','onslaught'],453:['Onslaught Training','special'],454:['Custom Onslaught — Snowfall Junction','special'],455:['Custom Onslaught — Primal Court','special'],458:['Custom Siege — Brightmarsh','special'],459:['Custom Siege — Splitstone Quarry','special'],462:['Custom Onslaught — Foreman Rise','special'],464:['Custom Onslaught — Magistrate Archives','special'],465:['Classic Siege','special'],468:['Custom TDM — Trade District','special'],469:['Team Deathmatch','tdm'],470:['TDM Training','special'],471:['Custom TDM — Foreman Rise','special'],472:['Custom TDM — Magistrate Archives','special'],473:['Custom Siege — Ascension Peak','special'],474:['Battlegrounds Solo','special'],475:['Battlegrounds Duo','special'],476:['Battlegrounds Quad','special'],477:['Event — Ascension Peak','special'],478:['Event — Rise of Furia','special'],479:['Custom TDM — Abyss','special'],480:['Custom TDM — Throne','special'],483:['Custom Onslaught — Marauder Port','special'],484:['Custom TDM — Dragon Arena','special'],485:['Custom Siege — Warder Gate','special'],486:['Ranked Siege','ranked'],487:['Custom Siege — Shattered Desert','special'],488:['Event — End Times','special'],489:['Custom Event — End Times','special'],999:['Multi Queue','special'],10210:['Custom Siege — Stone Keep (Night)','special'],10219:['Custom Siege — WIP East Watch','special'],10220:['Custom Siege — WIP Moss Garden','special'],10221:['Custom Siege — WIP Salt','special'],10222:['Custom Siege — WIP Sand Bridge','special'],10223:['Custom Siege — WIP Sierra','special'],10224:['Custom Siege — WIP Undercity','special'],10225:['Custom Siege — WIP Waterway','special'],10256:['Custom Siege — LIVE Dawnforge','special'],10297:['TDM Training','special'],10332:['Arcade','special'],10348:['Wave Defense Party Beta','special'],10362:['Wave Defense Public Beta','special'],10367:['Newcomer','special'],10369:['Experiment — Subclasses','special']};
+  // The website's queue-labels.ts and queue-ids.md distinguish the name
+  // of a legacy queue from inclusion in the current ranked statistics.
+  const MCTS_QUEUE_SCOPE={424:'casual',452:'onslaught',469:'tdm',486:'ranked'};
   const MCTS_QUEUE_LABELS={
+    1:'Casual Queue',2:'KBM',4:'1v1',8:'Team Queue',16:'Open',32:'Doomspire',
+    428:'Ranked Siege (Controller)',437:'Casual Payload',451:'PvE Survival',
+    469:'Casual Team Deathmatch',474:'Casual Battlegrounds Solo',
+    475:'Casual Battlegrounds Duo',476:'Casual Battlegrounds Quad',
     10200:"KOTH — Magistrate's Archives",
     10201:"KOTH — Snowfall Junction",
     10202:"KOTH — Marauder's Port",
@@ -1015,7 +1022,10 @@
   };
   function privateQueueInfo(row) {
     const id=num(row&&row.queue_id),hit=id==null?null:PRIVATE_QUEUES[id];
-    if(mctsMode()&&MCTS_QUEUE_LABELS[id])return {id,name:MCTS_QUEUE_LABELS[id],scope:'special'};
+    if(mctsMode()&&id!=null){
+      const name=MCTS_QUEUE_LABELS[id]||hit?.[0]||tr('generated.players.queueId','Queue')+' #'+id;
+      return {id,name,scope:MCTS_QUEUE_SCOPE[id]||'special'};
+    }
     return {id,name:hit?hit[0]:id==null?tr('generated.players.unknown','Unknown'):tr('generated.players.queueId','Queue')+' #'+id,scope:hit?hit[1]:'special'};
   }
   function privateScopeName(scope) {

@@ -17,6 +17,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
+import { getQueueLabel } from '../lib/queue-labels.ts';
 import { TIER_NAMES, getRankIconPath, resolveEffectiveTier } from '../lib/tier-utils.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1212,6 +1213,21 @@ test('native charts and history keep real links, missing stats and explicit olde
   assert.deepEqual(queryAll(history, '.players-profile-mobile-match').map(node => node.href), ['/matches/70?player=' + PID]);
 });
 
+test('public career uses the production queue labels and retains unknown queue identifiers', async () => {
+  const ids = [1,2,4,8,16,32,424,428,437,451,452,469,474,475,476,486,887766];
+  const career = {player_id:Number(PID),champion_stats:ids.map(queue_id=>({
+    queue_id,champion_id:2479,wins:1,losses:1,kills:3,deaths:2,assists:4
+  }))};
+  const {app}=previewSpa({[previewCareer]:career});
+  app.navigate(previewBase+'/champions?sort=queue&direction=asc');
+  await settle(8);
+  const page=app.page('player-'+PID+'-champions');
+  const table=queryOne(page,'.players-champion-table');
+  const queues=queryAll(table,'tr').filter(row=>queryOne(row,'.players-champion-expand'))
+    .map(row=>row.children[1].textContent).sort();
+  assert.deepEqual(queues,ids.map(id=>getQueueLabel(id)).sort());
+});
+
 test('career sorts filtered champion totals from raw counters and splits individual queues on request', async () => {
   const career = { player_id: Number(PID), champion_stats: [
     { champion_id: 2479, queue_id: 424, wins: 7, losses: 3, kills: 40, deaths: 30, assists: 60, kills_double: 4, kills_first_blood: 0, kills_fire_giant: 17, kills_wild_juggernaut: 4294967295, kda: 99, win_rate: 0.01 },
@@ -1251,7 +1267,7 @@ test('career sorts filtered champion totals from raw counters and splits individ
   queryAll(controls(), 'button').find(node => /Descending/.test(node.textContent)).click();
   assert.equal(tableRows()[0][1], 'Casual Siege');
   change(0, 'ranked');
-  assert.deepEqual(tableRows().map(row => row.slice(0, 2)), [['Pip', 'Competitive GamePad'], ['Khan', 'Ranked Siege']]);
+  assert.deepEqual(tableRows().map(row => row.slice(0, 2)), [['Khan', getQueueLabel(486)]]);
   change(1, '486');
   assert.deepEqual(tableRows()[0].slice(4,10), ['2','0','2','0%','0 / 10 / 20','1.00']);
   const single = queryOne(queryOne(page, '.players-champion-table'), 'details');
@@ -1261,7 +1277,7 @@ test('career sorts filtered champion totals from raw counters and splits individ
   assert.doesNotMatch(expanded().textContent, /First blood|Casual Siege|kills_fire_giant/);
   change(0, 'all');
   change(1, '428');
-  assert.equal(tableRows()[0][0], 'Pip');
+  assert.deepEqual(tableRows()[0].slice(0,2), ['Pip',getQueueLabel(428)]);
   assert.match(app.currentPath(), /sort=queue&direction=asc.*queue=428/);
   assert.deepEqual(app.requests.map(request => request.input), [previewBase, previewCareer]);
 });

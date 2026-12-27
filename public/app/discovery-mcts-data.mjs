@@ -362,7 +362,7 @@ export function createMctsProjection({champions, cards, talents, items}) {
       map: h.map, region: h.region, winning_task_force: winner, team1_score: nullable(h.team1_score),
       team2_score: nullable(h.team2_score), duration_seconds: nullable(h.duration_seconds),
       entry_datetime: h.entry_datetime == null ? null : utc(h.entry_datetime),
-      is_ranked: [428,486].includes(h.queue_id) ? true : [424,452,469].includes(h.queue_id) ? false : null,
+      is_ranked: h.queue_id === 486 ? true : [424,428,452,469].includes(h.queue_id) ? false : null,
       surrendered: typeof h.surrendered === "boolean" ? h.surrendered : null };
     const parties = new Map();
     const players = envelope.players.map((row, index) => {
