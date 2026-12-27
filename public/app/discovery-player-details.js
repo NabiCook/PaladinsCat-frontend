@@ -212,15 +212,6 @@
   async function profileControls(ctx,id,raw,player) {
     const identity=n('section','players-panel players-profile-hero'),person=n('div','players-profile-person'),art=n('div','players-profile-art'),copy=n('div','players-profile-copy'),toolbar=n('div','players-controls players-profile-toolbar');const nameLine=n('div','players-profile-name-line');nameLine.append(ctx.main.querySelector('h1'));const platform=String(player.platform||'').toLowerCase().replace(/[\s_-]+/g,'');const platformFile=platform.includes('steam')?'Steam':platform.includes('epic')?'Epic_Games':platform.includes('playstation')||['psn','ps4','ps5'].includes(platform)?'PlayStation':platform.includes('xbox')?'Xbox':platform.includes('hirez')||platform==='pc'?'HiRez_PC':null;if(platformFile){const icon=n('img','players-profile-platform');icon.src='/images/icons/platform/Platform_'+platformFile+'.avif';icon.alt=player.platform;nameLine.prepend(icon);}copy.append(nameLine);void identityArt(ctx,art,player,mctsMode()?player.avatar_id:null);if(player.title)copy.append(profileTitle(player.title));if(player.personal_status_message)copy.append(paragraph(player.personal_status_message));if(player.loading_frame)copy.append(paragraph(player.loading_frame));person.append(art,copy);identity.append(person,toolbar);
     const status=raw.presence,statusKeys=['offline','lobby','selection','match','online','unknown'];const presence=n('span','players-meta',status?tr('common.playerPresence.'+(statusKeys[status.status]||'unknown'),status.status_string||'Unknown'):tr('common.playerPresence.unavailable','Presence unavailable'));presence.title=raw.statusRefresh?.error||'';presence.setAttribute('role','status');toolbar.append(presence);
-    if(mctsMode()){
-      const meta=[tr('mctsProfile.playerId','Player #{value1}',{value1:id})];
-      if(player.level!=null)meta.push(tr('generated.players.level','Level')+' '+fmt(player.level));
-      if(player.region)meta.push(player.region);
-      if(player.platform)meta.push(player.platform);
-      if(player.kbm_tier!=null)nameLine.append(profileRankBadge(player));
-      if(Number.isFinite(Date.parse(raw.observed_at)))meta.push(tr('common.playerChampions.updated','Updated')+' '+date(raw.observed_at));
-      copy.append(n('span','players-meta',meta.join(' · ')));
-    }
     const currentFeedback=profileDialog(ctx,tr('generated.players.current','Current')),notice=currentFeedback.content;const current=button(tr('generated.players.current','Current'),async()=>{if(current.disabled)return;currentFeedback.open(current);current.disabled=true;state(notice,tr('generated.players.loading','Loading…'));try{const data=await App.request('/live/players/'+id+'?refresh=true',{timeoutMs:60000});if(!active(ctx))return;notice.replaceChildren();if(data.error)notice.append(paragraph(data.error));else if(data.pending)notice.append(paragraph(tr('generated.players.loading','Loading…')));else if(!data.match)notice.append(paragraph(tr('generated.players.notInALiveMatch','Not in a live match')));else{notice.append(link(tr('generated.players.matchValue1','Match {value1}',{value1:data.match.match_id}),'/matches/'+data.match.match_id),paragraph([data.match.map,data.match.status].filter(Boolean).join(' · ')));table(notice,[tr('generated.players.player','Player'),tr('generated.players.team','Team'),tr('generated.players.champion',ui('generated.players.champion','Champion')),tr('generated.players.level','Level'),tr('generated.players.rating','ELO')],(data.players||[]).map(row=>[positive(row.player_id)?playerLink({id:row.player_id,name:row.player_name||ui('generated.players.player','Player')+' '+row.player_id},'/players/'+row.player_id):row.player_name||tr('generated.players.privateAccount','Private account'),fmt(row.task_force),row.champion_name||'—',fmt(row.profile_level??row.account_level),fmt(row.queue_elo)]));}}catch(error){if(active(ctx))failure(notice,error);}finally{current.disabled=false;}});current.dataset.profileCurrent='';toolbar.append(current);
     if(mctsMode()){
       current.disabled=true;
@@ -321,7 +312,7 @@
     const queues=[...new Set(entries.map(row=>row.queue_id))];
     const metrics=['winRate','kda','dpm','hpm','shpm','spm','gpm','kpm','deaths_per_minute']
       .filter(key=>mctsTrendValue(entries,key).samples>0);
-    const options=queues.includes(424)?[424,...queues.filter(key=>key!==424)]:queues;
+    const options=queues.includes(486)?[486,...queues.filter(key=>key!==486)]:queues;
     for(const queue of options){
       const current=entries.filter(row=>row.queue_id===queue);
       const metric=metrics.find(key=>mctsTrendValue(current,key).value!=null);
@@ -349,13 +340,13 @@
   function trendDetails(target,data,ids,name,metric) {
     const format=value=>metric==='winRate'?rate(value):fmt(value);
     const labels=[tr('playerTrends.champions',ui('generated.players.champion','Champion')),tr('playerTrends.current','Current')];
-    if(!data.observations)labels.push(tr('playerTrends.change','Change'),tr('playerTrends.global','Global'));
+    labels.push(tr('playerTrends.change','Change'),tr('playerTrends.global','Global'));
     labels.push(tr('playerTrends.samples','Samples'));
     table(target,labels,ids.map(id=>{
       if(data.observations){
         const entries=id===0?data.observations:data.observations.filter(row=>row.champion_id===id);
         const {value,samples}=mctsTrendValue(entries,metric);
-        return [name(id),format(value),fmt(samples)];
+        return [name(id),format(value),'—','—',fmt(samples)];
       }
       const total=data.totals.find(row=>row.championId===id),now=trendValue(total,metric);
       const before=total?trendValue(openingTotals(total,data.buckets),metric):null;
@@ -444,9 +435,7 @@
       }
     }
     if(!active(ctx))return;
-    // Several relay versions zero-fill entire accolade columns. Keep real
-    // zeroes only for counters that have evidence in the same career response.
-    // Display the in-game mastery ceiling without truncating accumulated XP.
+    // Mastery comes from the player, not the filtered queue totals.
     const mastery=new Map((ctx.mctsIdentity?.champion_mastery??[])
       .filter(item=>positive(item.champion_id)&&counter(item.level)!=null&&counter(item.xp)!=null)
       .map(item=>[item.champion_id,{level:Math.min(999,item.level),xp:item.xp,
@@ -458,7 +447,6 @@
           seconds:counter(progress.played_seconds),skin:counter(progress.skin_id)});
       }
     }
-    const observedCounters=relay?extraCounters.filter(([key])=>career.some(row=>counter(row[key])>0&&row[key]<4294967295)):[];
     const trendHost=n('div');
     trendsControl({...ctx,body:trendHost},id,true);
     const trend=trendHost.querySelector('details');
@@ -475,9 +463,15 @@
       function change(key,value){
         if(!active(ctx))return;
         const next=new URL(url);
+        if(relay&&key==='scope'){
+          next.searchParams.delete('queue');
+          if(/^\d+$/.test(value)){
+            next.searchParams.set('scope','all');
+            key='queue';
+          }
+        }
         next.searchParams.set(key,value);
         if(!relay)return App.navigate(next.pathname+next.search);
-        if(key==='scope')next.searchParams.delete('queue');
         const path=next.pathname+next.search+next.hash;
         window.history.replaceState(window.history.state,'',path);
         App.record('player-'+id+'-champions',path);
@@ -500,43 +494,51 @@
         controls.append(select(label,choices,value,next=>change(key,next)));
         return value;
       }
-      const scopes=relay?['all','ranked','casual','tdm','onslaught','special'].map(key=>[key,privateScopeName(key)]):
-        [['ranked',tr('stats.scope.ranked','Ranked')],['casual',tr('stats.scope.casual','Casual')]];
-      const scope=option('scope',tr('stats.scope.label','Statistics mode'),scopes);
+      const scopes=[['ranked',tr('stats.scope.ranked','Ranked')],['casual',tr('stats.scope.casual','Casual')]];
       const queueLabel=tr('generated.players.queue','Queue');
-      let filtered,min=0;
+      const defaultScope=relay&&(params.get('sort')==='queue'||!career.some(row=>row.scope==='ranked'))?'all':'ranked';
+      const requested=relay&&/^\d+$/.test(params.get('queue'))?params.get('queue'):params.get('scope')||defaultScope;
       if(relay){
-        filtered=career.filter(row=>scope==='all'||row.scope===scope);
-        const ids=new Set(filtered.map(row=>Number(row.queue_id)));
-        if(/^\d{1,9}$/.test(params.get('queue')))ids.add(Number(params.get('queue')));
-        const queues=[...ids].sort((a,b)=>a-b).map(id=>[String(id),privateQueueName({queue_id:id})+(PRIVATE_QUEUES[id]||MCTS_QUEUE_LABELS[id]?' #'+id:'')]);
-        const queue=option('queue',queueLabel,[['all',privateScopeName(scope)],...queues]);
-        filtered=filtered.filter(row=>(queue==='all'||String(row.queue_id)===queue)&&(!role||row.roleKey===role.toLowerCase()));
-        min=Number(option('min',tr('generated.players.minimumMatches','Minimum matches'),[0,1,5,10,25,50,100].map(value=>[String(value),fmt(value)])));
+        for(const key of ['all','tdm','onslaught','special'])scopes.push([key,privateScopeName(key)]);
+        const ids=new Set(career.map(row=>Number(row.queue_id)));
+        if(/^\d+$/.test(requested))ids.add(Number(requested));
+        for(const id of [...ids].sort((a,b)=>a-b)){
+          const label=privateQueueName({queue_id:id});
+          scopes.push([String(id),label+(PRIVATE_QUEUES[id]||MCTS_QUEUE_LABELS[id]?' #'+id:'')]);
+        }
       }
+      const scope=option('scope',tr('stats.scope.label','Statistics mode'),scopes,requested);
+      const filtered=relay?career.filter(row=>scope==='all'||row.scope===scope||String(row.queue_id)===scope):null;
       const sort=option('sort',tr('generated.players.sort','Sort champions'),relay?[
+        ...(mastery.size?[['level',tr('common.playerChampions.sortLevel','Level')]]:[]),
         ['matches',tr('generated.players.matches','Matches')],['champion',tr('common.playerChampions.champion','Champion')],['queue',queueLabel],
         ['wins',tr('common.playerChampions.winsShort','Wins')],['losses',tr('common.playerChampions.lossesShort','Losses')],
         ['winRate',tr('common.metrics.winRate','Win rate')],['kda',tr('common.metrics.kda','KDA')],
         ...(filtered.some(row=>row.last_played||row.entry_datetime)?[['last_played',tr('generated.players.lastObserved','Last observed')]]:[]),
-        ...(mastery.size?[['level',tr('generated.players.level','Level')],['xp',tr('generated.players.xp','XP')]]:[])
+        ...(mastery.size?[['xp',tr('generated.players.championXp','XP')]]:[])
       ]:[['level',tr('common.playerChampions.sortLevel','Level')],['matches',tr('generated.players.matches','Matches')],['winRate',tr('common.metrics.winRate','Win rate')],['rating',tr('generated.players.rating','Rating')],['xp',tr('generated.players.championXp','Experience')]],relay&&params.get('sort')==='games'?'matches':params.get('sort'));
       const byQueue=sort==='queue';
-      const careerTime=relay&&!recentOnly&&!byQueue&&scope==='all'&&(!params.has('queue')||params.get('queue')==='all');
+      const careerTime=relay&&!recentOnly&&!byQueue&&scope==='all';
       controls.append(button(tr(direction===1?'generated.champions.ascending':'generated.champions.descending',direction===1?'Ascending ↑':'Descending ↓'),()=>change('direction',direction===1?'desc':'asc')));
       let all;
       if(relay){
-        if(recentOnly)heading.append(n('strong','players-meta',tr('generated.players.recentMatches','Recent matches')+' · '+tr('discovery.players.career','Career')+' · '+tr('discovery.players.operationUnavailable','Unavailable on this relay')));
+        heading.append(button(tr('common.playerChampions.refresh','Refresh champions'),()=>{
+          if(active(ctx))void showProfile(ctx.mctsPath,[null,id,'champions']);
+        }));
+        if(recentOnly)heading.querySelector('h2').textContent=tr('generated.players.recentMatches','Recent matches');
         else if(params.get('reference')==='capture')heading.append(n('strong','players-meta','MCTS · '+tr('mctsProfile.capturedAt','Captured')+' · '+id));
         all=previewGroups(filtered,byQueue?'pair':'champion_id')
-          .filter(row=>!min||row.games>=min)
           .map(row=>({
             champion_id:row.champion_id,champion_name:row.champion_name,role:roles.find(key=>key.toLowerCase()===row.roleKey),
             level:mastery.get(row.champion_id)?.level,xp:mastery.get(row.champion_id)?.xp,
             queue_id:row.queue_id,games:row.games,matches_played:row.games,wins:row.wins,losses:row.losses,win_rate:row.winRate,
-            winRate:row.winRate,minutes_played:recentOnly&&row.total('duration_seconds')!=null?Math.floor(row.total('duration_seconds')/60):
+            winRate:row.winRate,gold:recentOnly?row.total('credits'):null,minutes_played:recentOnly&&row.total('duration_seconds')!=null?Math.floor(row.total('duration_seconds')/60):
               careerTime&&mastery.get(row.champion_id)?.seconds>0?Math.floor(mastery.get(row.champion_id).seconds/60):null,
-            last_played:row.last_played,kills:row.kills,deaths:row.deaths,assists:row.assists,kda:row.kda,total:row.total
+            last_played:row.last_played,kills:row.kills,deaths:row.deaths,assists:row.assists,kda:row.kda,
+            cumulative_metrics:recentOnly?Object.fromEntries(['dpm','hpm','shpm','spm','gpm','kpm','deaths_per_minute'].map(key=>{
+              const members=filtered.filter(item=>item.champion_id===row.champion_id&&(!byQueue||item.queue_id===row.queue_id));
+              return [key,mctsTrendValue(members,key).value];
+            })):null
           }));
       } else {
         all=rows(data).map(row=>championIdentity(row,references));
@@ -555,83 +557,19 @@
         const members=all.filter(row=>row.role===key);
         if(relay){
           const totals=previewTotals(members);
-          const seconds=recentOnly?members.reduce((sum,row)=>{
-            const duration=row.total('duration_seconds');
-            return sum==null||duration==null?null:sum+duration;
-          },members.length?0:null):null;
+          const minutes=members.length&&members.every(row=>row.minutes_played!=null)?members.reduce((sum,row)=>sum+row.minutes_played,0):null;
+          const gold=members.length&&members.every(row=>row.gold!=null)?members.reduce((sum,row)=>sum+row.gold,0):null;
           const latest=members.map(row=>row.last_played).filter(Boolean).sort().at(-1);
           const xp=[...new Map(members.map(row=>[row.champion_id,row.xp])).values()];
           const totalXp=xp.length&&xp.every(Number.isFinite)?xp.reduce((a,b)=>a+b,0):null;
           const label=key?tr('common.roles.'+key.toLowerCase(),key):tr('generated.players.unknown','Unknown');
           return [label+' ('+fmt(countChampions(members))+')',fmt(totalXp),fmt(totals.games),
             fmt(totals.wins)+' / '+fmt(totals.losses),rate(totals.winRate),[totals.kills,totals.deaths,totals.assists].map(fmt).join(' / '),
-            totals.kda?.toFixed(2)??'—','—',privatePlaytime(seconds),date(latest)];
+            totals.kda?.toFixed(2)??'—',fmt(gold),duration(minutes),date(latest)];
         }
         const sum=field=>members.reduce((total,row)=>total+(num(row[field])??0),0),wins=sum('wins'),losses=sum('losses'),matches=sum('matches_played'),kills=sum('kills'),deaths=sum('deaths'),assists=sum('assists'),last=members.map(row=>row.last_played).filter(value=>Number.isFinite(Date.parse(value))).sort((a,b)=>Date.parse(b)-Date.parse(a))[0];return[key+' ('+fmt(members.length)+')',fmt(sum('xp')),fmt(matches),fmt(wins)+' / '+fmt(losses),rate(matches>0?wins/matches*100:null),[kills,deaths,assists].map(fmt).join(' / '),fmt((kills+assists/2)/Math.max(1,deaths)),fmt(sum('gold')),duration(sum('minutes_played')),date(last)];});
       const overall=panel(tr('generated.players.overall','Class totals'));table(overall,[tr('generated.champions.class.41ff354','Role'),tr('generated.players.totalXp','XP'),tr('generated.players.totalMatches','Matches'),tr('common.playerChampions.winsLosses','Wins / losses'),tr('common.metrics.winRate','Win rate'),tr('common.playerChampions.kdaShort','K / D / A'),tr('common.metrics.kda','KDA'),tr('generated.app.stats.page.gold','Gold'),tr('generated.players.playtime','Playtime'),tr('generated.players.lastObserved','Last observed')],classTotals);
       for(const row of entries){const details=n('details','players-section');details.append(n('summary','players-inline-link',row.champion_name+' · '+tr('generated.matches.details','Details')));let loaded=false;details.addEventListener('toggle',()=>{if(!details.open||loaded)return;loaded=true;const values=row.cumulative_metrics||{},globals=row.global_metrics||{},ownGrid=n('div','players-champion-metric-grid'),relativeGrid=n('div','players-champion-metric-grid');relativeGrid.title=tr('generated.stats.vsGlobal','vs global');
-        if(relay){
-          const members=filtered.filter(item=>item.champion_id===row.champion_id&&(!byQueue||item.queue_id===row.queue_id));
-          for(const queue of previewGroups(members,'queue_id')){
-            const grid=n('div','players-champion-metric-grid');
-            const cells=[
-              [queueLabel,privateQueueName(queue)],
-              [tr('common.playerChampions.winsLosses','Wins / losses'),fmt(queue.wins)+' / '+fmt(queue.losses)],
-              [tr('common.metrics.winRate','Win rate'),rate(queue.winRate)],
-              [tr('common.playerChampions.kdaShort','K / D / A'),[queue.kills,queue.deaths,queue.assists].map(fmt).join(' / ')],
-              [tr('common.metrics.kda','KDA'),queue.kda?.toFixed(2)??'—']
-            ];
-            for(const [label,value] of cells){
-              const cell=n('span');
-              cell.append(n('strong','',label+' '),document.createTextNode(value));
-              grid.append(cell);
-            }
-            details.append(grid);
-            // Preserve each observed counter, including zeros that a compact
-            // summary omits. Never pool legacy fields across game modes.
-            const fields=[...sourceCounters,...extraCounters.map(([key])=>key)]
-              .map(key=>[key,queue[key]]);
-            for(const key of ['name_msg_id','desc_msg_id','queue_type_value_id','ranking_type_id','sort_order','ui_hint_value_id']){
-              fields.push([key,queue.queue_info?.[key]]);
-            }
-            const observed=fields.filter(([,value])=>counter(value)!=null&&value!==0xffffffff);
-            if(observed.length||positive(queue.last_event?.match_id)){
-              const source=n('details'),body=n('div','players-champion-metric-grid');
-              source.append(n('summary','players-inline-link','MCTS · '+privateQueueName(queue)));
-              for(const [key,value] of observed){
-                const cell=n('span');
-                cell.append(n('code','',key+' '),document.createTextNode(fmt(value)));
-                body.append(cell);
-              }
-              const event=queue.last_event;
-              if(positive(event?.match_id)){
-                body.append(link('#'+event.match_id+' · '+date(event.entry_datetime),'/matches/'+event.match_id+'?player='+id,'players-inline-link'));
-                if(positive(event.map_instance_id))body.append(n('code','','map_instance_id '+event.map_instance_id));
-              }
-              source.append(body);
-              details.append(source);
-            }
-          }
-          const progress=mastery.get(row.champion_id);
-          for(const [key,fallback,value] of [
-            ['discovery.players.totalChampionTime','Champion playtime · all queues',progress?.seconds>0?privatePlaytime(progress.seconds):null],
-            ['discovery.match.skinId','Skin ID',progress?.skin>0?String(progress.skin):null]
-          ]){
-            if(value==null)continue;
-            const cell=n('span');
-            cell.append(n('strong','',tr(key,fallback)+' '),document.createTextNode(value));
-            ownGrid.append(cell);
-          }
-          for(const [key,label,fallback] of observedCounters){
-            const count=row.total(key);
-            if(count==null)continue;
-            const cell=n('span');
-            cell.append(n('strong','',tr('generated.matches.'+label,fallback)+' '),document.createTextNode(fmt(count)));
-            ownGrid.append(cell);
-          }
-          if(ownGrid.children.length)details.append(ownGrid);
-          return;
-        }
         for(const [key,fallback] of [['dpm','avg_dpm'],['wpm','avg_wpm'],['apm','avg_apm'],['hpm','avg_hpm'],['shpm','avg_shpm'],['spm','avg_spm'],['gpm','avg_gpm'],['egpm','avg_egpm'],['kpm'],['deaths_per_minute']]){const own=num(values[key]??row[fallback]),global=num(globals[key]),label=tr(key==='deaths_per_minute'?'common.metrics.deathsPerMinute':'common.metrics.'+key,key.toUpperCase()),ownCell=n('span'),relCell=n('span');ownCell.append(n('strong','',label+' '),document.createTextNode(fmt(own)));relCell.append(n('strong','',label+' '),document.createTextNode(own!=null&&global!=null&&global>0?fmt((own-global)/global*100)+'%':'—'));ownGrid.append(ownCell);relativeGrid.append(relCell);}details.append(ownGrid,relativeGrid);});detailsList.push(details);}
       const mainTable=tableHost.querySelector('.players-table-wrap'),tableRows=mainTable?[...mainTable.querySelector('tbody').children]:[];
       if(mainTable)mainTable.classList.add('players-champion-table');detailsList.forEach((detail,index)=>{const row=tableRows[index];if(!row)return;const cell=row.children[0],champion=entries[index],summary=detail.querySelector('summary'),toggle=n('button','players-champion-expand'),sub=n('tr','players-champion-detail-row'),td=n('td');toggle.type='button';toggle.setAttribute('aria-expanded','false');toggle.setAttribute('aria-label',tr('generated.matches.expand','Expand')+' '+champion.champion_name+' '+tr('generated.matches.details','Details'));sub.id=ctx.main.id+'-champion-'+String(champion.champion_id)+'-'+index;toggle.setAttribute('aria-controls',sub.id);toggle.innerHTML='<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg>';detail.hidden=true;summary.tabIndex=-1;cell.prepend(profileMatchIcon(champion.champion_name));cell.append(toggle,detail);td.colSpan=columns.length;sub.hidden=true;sub.append(td);row.after(sub);toggle.addEventListener('click',()=>{detail.open=!detail.open;});detail.addEventListener('toggle',()=>{sub.hidden=!detail.open;toggle.setAttribute('aria-expanded',String(detail.open));toggle.setAttribute('aria-label',tr(detail.open?'generated.matches.collapse':'generated.matches.expand',detail.open?'Collapse':'Expand')+' '+champion.champion_name+' '+tr('generated.matches.details','Details'));});detail.addEventListener('toggle',()=>{const content=[...detail.children].filter(child=>child!==summary);for(const child of content)td.append(child);},{once:true});});
@@ -643,7 +581,7 @@
       const summary=n('dl','players-metrics players-champion-summary');for(const [label,value] of [[tr('generated.champions.champions','Champions'),fmt(relay?countChampions(all):activeChampions.length)],[tr('generated.players.matches','Matches'),fmt(totalMatches)],[tr('common.metrics.winRate','Win rate'),rate(winRate)]]){const pair=n('div');pair.append(n('dt','',label),n('dd','',value));summary.append(pair);}
       overall.querySelector('h2').textContent=tr('generated.players.overall','Overall')+' '+tr('generated.champions.class.41ff354','Class');
       const panels=[heading,summary,...(trend?[trend]:[]),overall];
-      if(!relay&&scope==='ranked'){
+      if(scope==='ranked'||scope==='486'){
         const ranked=panel(tr('generated.players.championRatings','Champion ratings'));ranked.classList.add('players-champion-ratings');const ratings=activeChampions.filter(row=>num(row.rating)!=null&&num(row.rating_deviation)!=null).sort((a,b)=>num(b.rating)-num(a.rating)).slice(0,10);
         if(!ratings.length)ranked.append(paragraph(tr('generated.stats.noRatingDataAvailable','No rating data available.')));else for(const row of ratings){const item=n('div','players-rating-chart-row'),track=n('div','players-rating-chart-track'),range=n('span','players-rating-chart-range'),point=n('span','players-rating-chart-point'),rating=num(row.rating),deviation=num(row.rating_deviation),start=Math.max(0,Math.min(100,(rating-deviation-500)/25)),end=Math.max(start,Math.min(100,(rating+deviation-500)/25));range.style.left=start+'%';range.style.width=Math.max(1,end-start)+'%';point.style.left=Math.max(0,Math.min(100,(rating-500)/25))+'%';track.append(range,point);item.append(n('span','',row.champion_name),track,n('span','players-meta',fmt(rating)+' ± '+fmt(deviation)));ranked.append(item);}
         panels.push(ranked);
@@ -721,38 +659,12 @@
     const card=panel();card.classList.add('players-profile-account');card.setAttribute('aria-label',tr('playerProfile.accountOverview','Account overview'));
     const columns=n('div','players-profile-account-columns'),info=n('div'),overall=n('div','players-profile-overall');
     const top=n('div','players-profile-account-top');
-    if(player.mctsSummary&&player.kbm_tier!=null){
-      top.append(profileRankBadge(player));
-      if(player.kbm_points!=null)top.append(n('span','players-meta',fmt(player.kbm_points)+' '+tr('generated.players.tp','TP')));
-    }
-    for(const v of [player.region,player.platform,player.platform_name?'('+player.platform_name+')':null,player.dnd===true?tr('discovery.players.doNotDisturb','Do not disturb'):null,player.streaming===true?tr('discovery.players.streaming','Streaming'):null,player.game_verified===true?tr('discovery.players.gameVerified','Verified in game'):null,num(player.level)!=null?'Lv '+fmt(player.level):null,num(player.mastery_level)!=null?tr('generated.players.mastery','Mastery')+' '+fmt(player.mastery_level):null])if(v){if(top.childNodes.length)top.append(n('span','players-profile-separator','·'));top.append(n('span','players-meta',String(v)));}
+    for(const v of [player.region,player.platform,player.platform_name?'('+player.platform_name+')':null,num(player.level)!=null?'Lv '+fmt(player.level):null,num(player.mastery_level)!=null?tr('generated.players.mastery','Mastery')+' '+fmt(player.mastery_level):null])if(v){if(top.childNodes.length)top.append(n('span','players-profile-separator','·'));top.append(n('span','players-meta',String(v)));}
     info.append(top);const mins=num(player.minutes_played),hours=num(player.hours_played),playtime=mins!=null?Math.floor(mins/60)+'h '+(mins%60)+'m':hours!=null?fmt(hours)+'h':'—';
-    const summary=player.mctsSummary;
-    if(summary){
-      const {totals,champions,seconds}=summary;
-      profileStats(info,[
-        [tr('generated.players.kills','Kills'),fmt(totals.kills)],
-        [tr('generated.players.deaths','Deaths'),fmt(totals.deaths)],
-        [tr('generated.players.assists','Assists'),fmt(totals.assists)],
-        [tr('common.metrics.kda','KDA'),totals.kda?.toFixed(2)],
-        [tr('generated.players.champions','Champions'),fmt(champions)],
-        ...(totals.total('minion_kills')!=null?[[tr('generated.matches.minionKills','Minion kills'),fmt(totals.total('minion_kills'))]]:[]),
-        [tr('generated.players.playtime','Playtime'),privatePlaytime(seconds)],
-        ...(player.clan_name?[[tr('discovery.players.clan','Clan'),[player.clan_tag,player.clan_name].filter(Boolean).join(' · ')]]:[]),
-        ...(player.clan_name&&player.clan_level!=null?[[tr('discovery.players.clanLevel','Clan level'),fmt(player.clan_level)]]:[]),
-        ...(player.clan_name&&player.clan_points!=null?[[tr('discovery.players.clanPoints','Clan points'),fmt(player.clan_points)]]:[]),
-        ...(player.total_xp!=null?[[tr('generated.players.totalXp','Total XP'),fmt(player.total_xp)]]:[]),
-        ...(player.champion_xp!=null?[[tr('discovery.players.championXp','Champion XP'),fmt(player.champion_xp)]]:[]),
-        ...(player.battle_pass_xp!=null?[[tr('discovery.players.battlePassXp','Battle Pass XP'),fmt(player.battle_pass_xp)]]:[]),
-        ...(player.profile_points!=null?[[tr('discovery.players.profilePoints','Profile points'),fmt(player.profile_points)]]:[]),
-        ...(player.map_name_msg_id!=null?[[tr('discovery.players.mapMessageId','Map message ID'),String(player.map_name_msg_id)]]:[]),
-        ...(summary.lastPlayed?[[tr('generated.players.lastObserved','Last observed'),date(summary.lastPlayed)]]:[]),
-        ...(Number.isFinite(Date.parse(player.created_datetime))?[[tr('generated.players.created','Created'),new Intl.DateTimeFormat(locale(),{dateStyle:'medium'}).format(new Date(player.created_datetime))]]:[])
-      ]);
-    }else profileStats(info,[[tr('generated.players.created','Created'),player.created_datetime&&Number.isFinite(Date.parse(player.created_datetime))?new Intl.DateTimeFormat(locale(),{dateStyle:'medium'}).format(new Date(player.created_datetime)):'—'],[tr('generated.players.lastLogin','Last login'),date(player.last_login_datetime)],[tr('generated.players.playtime','Playtime'),playtime],[tr('generated.players.totalXp','Total XP'),fmt(player.total_xp)],[tr('generated.players.achievements','Achievements'),fmt(player.total_achievements)],[tr('generated.players.championXp','Champion XP'),fmt(player.total_worshippers)]]);
+    profileStats(info,[[tr('generated.players.created','Created'),player.created_datetime&&Number.isFinite(Date.parse(player.created_datetime))?new Intl.DateTimeFormat(locale(),{dateStyle:'medium'}).format(new Date(player.created_datetime)):'—'],[tr('generated.players.lastLogin','Last login'),date(player.last_login_datetime)],[tr('generated.players.playtime','Playtime'),playtime],[tr('generated.players.totalXp','Total XP'),fmt(player.total_xp)],[tr('generated.players.achievements','Achievements'),fmt(player.total_achievements)],[tr('generated.players.championXp','Champion XP'),fmt(player.total_worshippers)]]);
     if(player.personal_status_message){const status=n('p','players-profile-status',player.personal_status_message);info.append(status);}
     const wins=num(player.wins),losses=num(player.losses),available=wins!=null&&losses!=null&&!/dummy-mode synthetic/i.test(player.name_anomaly_reason||''),matches=available?wins+losses:null;
-    overall.append(n('h3','',summary?.label??tr('generated.players.overall','Overall')));profileStats(overall,[[tr('generated.players.totalMatches','Matches'),fmt(summary?summary.totals.games:matches)],summary?[tr('generated.players.dodged','Dodged'),fmt(summary.dodges)]:[tr('generated.players.casualDeserted','Deserted'),fmt(player.leaves)],[tr('generated.players.totalWins','Wins'),fmt(available?wins:null)],[tr('generated.players.totalLosses','Losses'),fmt(available?losses:null)],[tr('common.metrics.winRate','Win rate'),rate(matches>0?wins/matches*100:null)]]);
+    overall.append(n('h3','',tr('generated.players.overall','Overall')));profileStats(overall,[[tr('generated.players.totalMatches','Matches'),fmt(matches)],[tr('generated.players.casualDeserted','Deserted'),fmt(player.leaves)],[tr('generated.players.totalWins','Wins'),fmt(available?wins:null)],[tr('generated.players.totalLosses','Losses'),fmt(available?losses:null)],[tr('common.metrics.winRate','Win rate'),rate(matches>0?wins/matches*100:null)]]);
     columns.append(info,overall);card.append(columns);return card;
   }
   function profileShortcuts(id) {
@@ -781,52 +693,11 @@
   function profileRanked(player,raw) {
     const fragment=document.createDocumentFragment(),ranked=panel();ranked.classList.add('players-profile-ranked');ranked.setAttribute('aria-label',tr('generated.players.ranked','Ranked'));
     const top=n('div','players-ranked-overview'),identity=n('div','players-ranked-identity'),rank=profileRank(player.kbm_tier,player.kbm_rank),details=n('div','players-ranked-details');
-    if(rank.icon){const img=n('img');img.src=rank.icon;img.alt='';identity.append(img);}identity.append(n('strong','',player.mctsSummary&&player.kbm_tier==null?privateQueueName({queue_id:486}):rank.name));if(num(player.kbm_points)>0||(player.mctsSummary&&player.kbm_points===0))identity.append(n('span','players-meta',fmt(player.kbm_points)+' TP'));identity.append(n('span','players-meta',player.mctsSummary&&player.kbm_tier!=null?privateQueueName({queue_id:486}):player.mctsSummary?.label??tr('generated.players.season','Season')+' '+fmt(player.kbm_season)));top.append(identity,details);ranked.append(top);
-    const rankedTotals=player.mctsSummary?.ranked;
-    if(rankedTotals&&player.kbm_tier==null)identity.append(n('span','players-meta',tr('generated.players.latestRank','Rank tier')+' —'));
-    const hasStandingDetails=[player.kbm_rank,player.kbm_peak_tier,player.kbm_dodges,player.kbm_prev_rank,player.kbm_trend,
-      player.kbm_matches_in_tier,player.kbm_region_id,player.kbm_last_played,player.kbm_recommended_tier].some(value=>value!=null);
-    if(player.mctsSummary&&player.kbm_tier!=null&&hasStandingDetails)profileStats(details,[
-      [tr('generated.players.rank','Rank'),player.kbm_rank>0?'#'+fmt(player.kbm_tier===26&&player.kbm_rank>100?player.kbm_rank-100:player.kbm_rank):'—'],
-      [tr('generated.players.highestRank','Highest rank'),profileRank(player.kbm_peak_tier,null).name],
-      [tr('generated.players.dodged','Dodged'),fmt(player.kbm_dodges)],
-      ...(player.kbm_prev_rank>0?[[tr('generated.players.prev','Prev'),'#'+fmt(player.kbm_prev_rank)]]:[]),
-      ...(player.kbm_trend!=null?[[tr('generated.players.trend','Trend'),(player.kbm_trend>0?'+':'')+fmt(player.kbm_trend)+' TP']]:[]),
-      ...(player.kbm_matches_in_tier!=null?[[tr('mctsProfile.matchesInTier','Matches in tier'),fmt(player.kbm_matches_in_tier)]]:[]),
-      ...(player.kbm_region_id>0?[[tr('generated.players.region','Region'),({1:'North America',2:'Europe'})[player.kbm_region_id]||'#'+player.kbm_region_id]]:[]),
-      ...(player.kbm_recommended_tier!=null?[[tr('mctsProfile.recommendedTier','Recommended tier'),profileRank(player.kbm_recommended_tier,null).name]]:[]),
-      ...(Number.isFinite(Date.parse(player.kbm_last_played))?[[tr('generated.players.lastObserved','Last observed'),date(player.kbm_last_played)]]:[])
-    ]).classList.add('players-ranked-standing');
-    else if(rankedTotals)profileStats(details,[
-      [tr('generated.players.kills','Kills'),fmt(rankedTotals.kills)],
-      [tr('generated.players.deaths','Deaths'),fmt(rankedTotals.deaths)],
-      [tr('generated.players.assists','Assists'),fmt(rankedTotals.assists)],
-      [tr('common.metrics.kda','KDA'),rankedTotals.kda?.toFixed(2)]
-    ]);
-    else profileStats(details,[[tr('generated.players.rank','Rank'),num(player.kbm_rank)>0?'#'+fmt(num(player.kbm_tier)===26&&num(player.kbm_rank)>100?num(player.kbm_rank)-100:player.kbm_rank):'—'],[tr('generated.players.prev','Prev'),num(player.kbm_prev_rank)>0?'#'+fmt(player.kbm_prev_rank):'—'],[tr('generated.players.trend','Trend'),fmt(player.kbm_trend)],[tr('common.metrics.deserted','Deserted'),fmt(player.kbm_leaves)]]);
-    // The league reply may carry only a tier. Keep the existing ranked
-    // counters visible with their own scope and never mix two records.
-    const scoped=rankedTotals&&(player.kbm_wins==null||player.kbm_losses==null);
-    const wins=num(scoped?rankedTotals.wins:player.kbm_wins),losses=num(scoped?rankedTotals.losses:player.kbm_losses);
-    if(scoped&&player.kbm_tier!=null&&wins!=null&&losses!=null)ranked.append(n('div','players-meta',player.mctsSummary.label+' · '+privateQueueName({queue_id:486})));
-    const matches=wins!=null&&losses!=null?wins+losses:null,record=n('dl','players-ranked-record');for(const [label,value] of [[tr('generated.players.wins','Wins'),fmt(wins)],[tr('generated.players.losses','Losses'),fmt(losses)],[tr('common.metrics.winRate','Win rate'),rate(matches>0?wins/matches*100:null)]]){const pair=n('div');pair.append(n('dt','players-meta',label),n('dd','',value));record.append(pair);}ranked.append(record);
+    if(rank.icon){const img=n('img');img.src=rank.icon;img.alt='';identity.append(img);}identity.append(n('strong','',rank.name));if(num(player.kbm_points)>0||(mctsMode()&&player.kbm_points===0))identity.append(n('span','players-meta',fmt(player.kbm_points)+' TP'));identity.append(n('span','players-meta',tr('generated.players.season','Season')+' '+fmt(player.kbm_season)));top.append(identity,details);ranked.append(top);
+    profileStats(details,[[tr('generated.players.rank','Rank'),num(player.kbm_rank)>0?'#'+fmt(num(player.kbm_tier)===26&&num(player.kbm_rank)>100?num(player.kbm_rank)-100:player.kbm_rank):'—'],[tr('generated.players.prev','Prev'),num(player.kbm_prev_rank)>0?'#'+fmt(player.kbm_prev_rank):'—'],[tr('generated.players.trend','Trend'),fmt(player.kbm_trend)],[tr('common.metrics.deserted','Deserted'),fmt(player.kbm_leaves)]]);
+    const wins=num(player.kbm_wins),losses=num(player.kbm_losses),matches=wins!=null&&losses!=null?wins+losses:null,record=n('dl','players-ranked-record');for(const [label,value] of [[tr('generated.players.wins','Wins'),fmt(wins)],[tr('generated.players.losses','Losses'),fmt(losses)],[tr('common.metrics.winRate','Win rate'),rate(matches>0?wins/matches*100:null)]]){const pair=n('div');pair.append(n('dt','players-meta',label),n('dd','',value));record.append(pair);}ranked.append(record);
     const ratings=Array.isArray(raw.queueRatings)?raw.queueRatings:[],rating=ratings.find(row=>Number(row.queue_id)===486),glicko=n('div','players-profile-glicko');glicko.setAttribute('aria-label',ui('generated.players.glicko2Rating','Glicko rating'));
     if(rating){const title=n('div','players-glicko-title');title.append(n('strong','',fmt(rating.mu)),n('span','players-meta',tr('generated.players.glicko2Rating','Glicko rating')));glicko.append(title);const values=n('dl','players-glicko-grid');for(const [label,value] of [[tr('generated.players.deviation','Deviation'),fmt(rating.phi)],[tr('generated.players.volatility','Volatility'),num(rating.volatility)!=null?Number(rating.volatility).toFixed(4):'—']]){const pair=n('div');pair.append(n('dt','players-meta',label),n('dd','',value));values.append(pair);}glicko.append(values);const results=n('dl','players-ranked-record');for(const [label,value] of [[tr('generated.players.wins','Wins'),fmt(rating.wins)],[tr('generated.players.losses','Losses'),fmt(rating.losses)],[tr('common.metrics.winRate','Win rate'),rate(recordWinRate(rating.wins,rating.matches_played,null))]]){const pair=n('div');pair.append(n('dt','players-meta',label),n('dd','',value));results.append(pair);}glicko.append(results);}
-    else if(player.mctsSummary){
-      const recent=player.mctsSummary.recent;
-      if(recent){
-        const heading=tr('generated.players.recentMatches','Recent matches')+' · '+tr('common.playerChampions.allQueues','All queues');
-        glicko.setAttribute('aria-label',heading);
-        glicko.append(n('strong','',heading));
-        profileStats(glicko,[[tr('generated.players.wins','Wins'),fmt(recent.wins)],
-          [tr('generated.players.losses','Losses'),fmt(recent.losses)],
-          [tr('common.metrics.winRate','Win rate'),rate(recent.winRate)],
-          [tr('common.metrics.kda','KDA'),recent.kda?.toFixed(2)],
-          [tr('generated.players.dodged','Dodged'),fmt(recent.dodges)],
-          [tr('generated.players.playtime','Playtime'),privatePlaytime(recent.total('duration_seconds'))],
-          ...recent.rates]);
-      }else glicko.hidden=true;
-    }
     else glicko.append(paragraph(tr('generated.players.noRankedRatingYet','No ranked rating yet')));ranked.append(glicko);fragment.append(ranked);
     const otherRatings=ratings.filter(row=>Number(row.queue_id)!==486);if(otherRatings.length){const other=panel(tr('generated.players.rating','Queue ratings'));table(other,[tr('generated.players.queue','Queue'),tr('generated.players.rating','Rating'),tr('generated.players.deviation','Deviation')],otherRatings.map(row=>[fmt(row.queue_id),fmt(row.mu),fmt(row.phi)]));fragment.append(other);}return fragment;
   }
@@ -834,30 +705,7 @@
     if(mctsMode()||row.source==='mcts')return row.dodged?'—':mctsKda(row.kills,row.deaths,row.assists)?.toFixed(2)??'—';
     return [row.kills,row.deaths,row.assists].every(value=>num(value)!=null)?((num(row.kills)+num(row.assists)/2)/Math.max(num(row.deaths),1)).toFixed(2):'—';
   }
-  function eventStats(row) {
-    if(!mctsMode()||row.dodged||!row.event_stats)return null;
-    const {level,...values}=row.event_stats;
-    const label=level==null?'MCTS':tr('discovery.match.matchLevel','Match level')+' '+fmt(level);
-    if(!Object.keys(values).length)return n('span','players-meta',label);
-    const details=n('details'),grid=n('div','players-champion-metric-grid');
-    details.append(n('summary','players-inline-link',label));
-    // Legacy names have no verified Paladins equivalents. Never add these
-    // events to totals already counted in the career projection.
-    for(const [key,value] of Object.entries(values)){
-      const cell=n('span');
-      cell.append(n('code','',key+' '),document.createTextNode(fmt(value)));
-      grid.append(cell);
-    }
-    details.append(grid);
-    return details;
-  }
-  function profileMatchFlags(row,mobile=false) {
-    const stats=mobile?null:eventStats(row);
-    const group=n(stats?'div':'span','players-profile-match-flags');
-    group._performanceTags=row.performance_tags;
-    if(stats)group.append(stats);
-    return group;
-  }
+  function profileMatchFlags(row) {const group=n('span','players-profile-match-flags');group._performanceTags=row.performance_tags;return group;}
   function profileMatchIcon(name) {const normalized=String(name||'').toLowerCase().replace(/[^a-z]/g,''),exceptions={bettylabomba:'BettyLaBomba',bombking:'BombKing',shalin:'ShaLin',maldamba:"Mal'Damba",vii:'VII'},image=n('img');image.src=normalized?'/images/champions/Champion '+(exceptions[normalized]||String(name).trim())+' Icon.avif':'/images/champions/Champion_Generic_Icon.avif';image.alt='';image.loading='lazy';image.onerror=()=>{image.onerror=null;image.src='/images/champions/Champion_Generic_Icon.avif';};return image;}
   function profileChampionCell(row) {const box=n('span','players-profile-match-champion');box.append(profileMatchIcon(row.champion_name),n('span','',row.champion_name||'—'));return box;}
   function profileMatchResult(row) {if(mctsMode()&&row.dodged)return n('span','players-profile-match-result',tr('generated.players.dodged','Dodged'));const winner=String(row.win_status||'').toLowerCase(),el=n('span','players-profile-match-result',winner==='winner'?tr('generated.players.win','Win'):winner==='loser'?tr('generated.players.loss','Loss'):(row.win_status||'—'));if(winner==='winner'||winner==='loser')el.classList.add('is-'+winner);return el;}
@@ -876,47 +724,62 @@
   }
   function profileMatchMobile(entries,older) {
     const list=n('div','players-profile-mobile-matches');for(const row of entries){const card=link('',positive(row.match_id)?profileMatchPath(row,older):'/matches','players-profile-mobile-match'),copy=n('span','players-profile-mobile-copy'),heading=n('span','players-match-mobile-heading'),scores=n('span','players-profile-mobile-scores');
-      heading.append(n('strong','',row.champion_name||'—'),profileMatchResult(row));copy.append(n('span','players-profile-mobile-id','#'+String(row.match_id??'—')),profileMatchFlags(row,true),heading,n('span','players-meta',(mctsMode()?historyQueueName(row):Number(row.queue_id)===486?tr('generated.players.ranked','Ranked'):tr('generated.players.casual','Casual'))+(mctsMode()&&!row.map?'':' · '+profileMatchMap(row))),n('span','players-meta',date(row.entry_datetime)));
+      heading.append(n('strong','',row.champion_name||'—'),profileMatchResult(row));copy.append(n('span','players-profile-mobile-id','#'+String(row.match_id??'—')),profileMatchFlags(row),heading,n('span','players-meta',(mctsMode()?historyQueueName(row):Number(row.queue_id)===486?tr('generated.players.ranked','Ranked'):tr('generated.players.casual','Casual'))+(mctsMode()&&!row.map?'':' · '+profileMatchMap(row))),n('span','players-meta',date(row.entry_datetime)));
       scores.append(n('strong','',[row.kills,row.deaths,row.assists].map(fmt).join(' / ')),n('span','players-meta',profileMatchKda(row)+' '+tr('generated.players.kda','KDA')),n('span','players-meta',profileMatchClock(row.duration_seconds)));card.append(profileMatchIcon(row.champion_name),copy,scores);
-      // Keep the disclosure outside the match link for keyboard and touch.
-      const stats=eventStats(row);
-      if(stats){const entry=n('div');entry.append(card,stats);list.append(entry);}else list.append(card);
+      list.append(card);
     }return list;
   }
-  function profileRecentMatches(ctx,id,mcts=false,initialPage=null,sharedHistory=false) {
+  function profileRecentMatches(ctx,id,mcts=false,initialPage=null) {
     const section=n('section','players-profile-recent'),title=n('h2','players-section-title',tr('generated.players.recentMatches','Recent matches')),sources=n('div','players-controls'),output=n('div'),controls=n('div','players-profile-match-controls');section.append(title,sources,output,controls);let pageNumber=1;const limit=25;let older=false;let seeded=initialPage==null;
     const recent=button(mctsMode()?tr('generated.players.recentMatches','Recent matches'):tr('history.recent','Past 30 days'),()=>{older=false;pageNumber=1;void load();}),past=button(tr('history.loadOlderMatches','Load older matches'),()=>{older=true;pageNumber=1;void load();});sources.append(recent,past,link(tr('generated.stats.playerCharts','Player charts'),'/stats/player/'+id+'/charts','players-inline-link'));
-    // Overview reuses the same validated 50 events as the chart and account.
-    // Only the standalone Matches tab needs another paginated request.
-    if(sharedHistory||window.DiscoveryApi?.mctsRead)past.hidden=true;
-    const loader=window.DiscoveryArchive.createLoader({request:sharedHistory?()=>mctsRecent(ctx,id):mctsMode()?async path=>publicRead(await previewRead(path),id):App.request,current:()=>active(ctx),changed:async result=>{
-      output.setAttribute('aria-busy',String(result.status==='loading'));recent.disabled=result.status==='loading';past.disabled=result.status==='loading';recent.setAttribute('aria-pressed',String(!older));past.setAttribute('aria-pressed',String(older));title.textContent=older?tr('history.older','Older'):tr('generated.players.recentMatches','Recent matches');controls.replaceChildren();
+    if(window.DiscoveryApi?.mctsRead)past.disabled=true;
+    const loader=window.DiscoveryArchive.createLoader({request:mctsMode()?async path=>publicRead(await previewRead(path),id):App.request,current:()=>active(ctx),changed:async result=>{
+      output.setAttribute('aria-busy',String(result.status==='loading'));recent.disabled=result.status==='loading';past.disabled=!!window.DiscoveryApi?.mctsRead||result.status==='loading';recent.setAttribute('aria-pressed',String(!older));past.setAttribute('aria-pressed',String(older));title.textContent=older?tr('history.older','Older'):tr('generated.players.recentMatches','Recent matches');controls.replaceChildren();
       if(result.status==='loading'){state(output,tr('generated.players.loading','Loading…'));return;}
       if(result.status==='error'){if(mctsMode()&&previewDenied(result.error)){clearPreview(ctx,id,result.error);return;}failure(output,result.error,()=>loader.retry());return;}
       if(result.status!=='ready')return;
-      let rawEntries;try{rawEntries=sharedHistory?result.data.slice((pageNumber-1)*limit,pageNumber*limit):mctsMode()?recentRows(result.data,id,await championReferences().catch(()=>null),ctx.mctsIdentity.match_metrics):mcts?window.DiscoveryArchive.mctsHistory(result.data,id):rows(result.data);}catch(error){failure(output,error,()=>loader.retry());return;}if(!active(ctx)||loader.snapshot()!==result)return;let references=null;if(rawEntries.some(row=>!row.champion_name&&positive(row.champion_id))){try{references=await championReferences();}catch{}if(!active(ctx)||loader.snapshot()!==result)return;}const entries=[...new Map(rawEntries.map(row=>[String(row.match_id),references&&!row.champion_name?championIdentity(row,references):row])).values()];output.replaceChildren();
+      let rawEntries;try{rawEntries=mctsMode()?recentRows(result.data,id,await championReferences().catch(()=>null),ctx.mctsIdentity.match_metrics):mcts?window.DiscoveryArchive.mctsHistory(result.data,id):rows(result.data);}catch(error){failure(output,error,()=>loader.retry());return;}if(!active(ctx)||loader.snapshot()!==result)return;let references=null;if(rawEntries.some(row=>!row.champion_name&&positive(row.champion_id))){try{references=await championReferences();}catch{}if(!active(ctx)||loader.snapshot()!==result)return;}const entries=[...new Map(rawEntries.map(row=>[String(row.match_id),references&&!row.champion_name?championIdentity(row,references):row])).values()];output.replaceChildren();
       if(!entries.length)output.append(paragraph(older?tr('history.noOlderMatches','No older matches found.'):tr('generated.players.noMatchesRecordedYet','No matches recorded yet.')));
       else table(output,[tr('generated.players.match.0335207','Match'),tr('generated.players.flags','Flags'),tr('generated.players.champion','Champion'),tr('generated.players.queue','Queue'),tr('common.playerChampions.killsShort','K'),tr('common.playerChampions.deathsShort','D'),tr('common.playerChampions.assistsShort','A'),'KDA',tr('generated.players.result','Result'),tr('generated.players.time','Time'),tr('generated.players.played','Played')],entries.map(row=>[positive(row.match_id)?link('#'+String(row.match_id),profileMatchPath(row,older&&!mcts)):fmt(row.match_id),profileMatchFlags(row),profileChampionCell(row),profileMatchQueue(row),fmt(row.kills),fmt(row.deaths),fmt(row.assists),profileMatchKda(row),profileMatchResult(row),profileMatchClock(row.duration_seconds),date(row.entry_datetime)]),tr('generated.players.recentMatches','Recent matches'));
       if(entries.length)output.append(profileMatchMobile(entries,older&&!mcts));
       if(!mctsMode()&&window.DiscoveryPlayerName?.mountMatchTags)output.querySelectorAll('.players-profile-match-flags').forEach(group=>window.DiscoveryPlayerName.mountMatchTags(group,group._performanceTags));
-      const info=n('span','players-meta',tr('generated.players.page','Page')+' '+pageNumber+' · '+entries.length+' '+tr('generated.players.paginationShown','shown')),nav=n('div','players-profile-match-pager'),prev=button('‹ '+tr('generated.players.previous','Previous'),()=>{if(pageNumber>1){pageNumber--;void load();}}),next=button(tr('generated.players.next','Next')+' ›',()=>{pageNumber++;void load();});prev.disabled=pageNumber===1;next.disabled=sharedHistory?pageNumber*limit>=result.data.length:rawEntries.length<limit||(mctsMode()&&pageNumber*limit>=50);nav.append(prev,next);controls.append(info,nav);
+      const info=n('span','players-meta',tr('generated.players.page','Page')+' '+pageNumber+' · '+entries.length+' '+tr('generated.players.paginationShown','shown')),nav=n('div','players-profile-match-pager'),prev=button('‹ '+tr('generated.players.previous','Previous'),()=>{if(pageNumber>1){pageNumber--;void load();}}),next=button(tr('generated.players.next','Next')+' ›',()=>{pageNumber++;void load();});prev.disabled=pageNumber===1;next.disabled=rawEntries.length<limit||(mctsMode()&&pageNumber*limit>=50);nav.append(prev,next);controls.append(info,nav);
     }});
     const load=()=>{if(!seeded){seeded=true;loader.seed(initialPage,{older:false,page:pageNumber});return;}loader.run(mcts?window.DiscoveryArchive.mctsPlayerMatches(id,limit,(pageNumber-1)*limit):window.DiscoveryArchive.playerMatches(id,older,limit,(pageNumber-1)*limit),{older,page:pageNumber});};void load();return section;
   }
 
   function playerCharts(path,match) {
-    if(mctsMode())return showProfile(path,[match[0],match[1],'charts']);
+    const relay=mctsMode(),params=new URL(path,location.origin).searchParams;
     const id=match[1],ctx=begin('player-'+id+'-charts',tr('generated.stats.playerCharts','Player charts'),'/players/'+id),sources=n('div','players-controls'),output=n('div'),controls=n('div','players-profile-match-controls');ctx.body.replaceChildren(sources,output,controls);let older=false,pageNumber=1;const limit=50;
-    const recent=button(tr('history.recent','Past 30 days'),()=>{older=false;pageNumber=1;void load();}),past=button(tr('history.loadOlderData','Load older data'),()=>{older=true;pageNumber=1;void load();});sources.append(recent,past);
-    const loader=window.DiscoveryArchive.createLoader({request:App.request,current:()=>active(ctx),changed:result=>{
-      const busy=result.status==='loading';ctx.body.setAttribute('aria-busy',String(busy));output.setAttribute('aria-busy',String(busy));recent.disabled=busy;past.disabled=busy;recent.setAttribute('aria-pressed',String(!older));past.setAttribute('aria-pressed',String(older));controls.replaceChildren();
+    if(relay){
+      older=params.get('older')==='1';
+      const offset=params.get('offset');
+      if(/^\d{1,7}$/.test(offset))pageNumber=1+Math.floor(Number(offset)/limit);
+    }
+    const recentLabel=relay?tr('generated.players.recentMatches','Recent matches'):tr('history.recent','Past 30 days');
+    const recent=button(recentLabel,()=>{older=false;pageNumber=1;void load();}),past=button(tr('history.loadOlderData','Load older data'),()=>{older=true;pageNumber=1;void load();});sources.append(recent,past);
+    const request=relay?async target=>{
+      const raw=publicRead(await previewRead('/players/'+id),id);
+      window.DiscoveryArchive.mctsProfile(raw,id);
+      if(!active(ctx))return [];
+      const [history,references]=await Promise.all([previewRead(target),championReferences().catch(()=>null)]);
+      return recentRows(publicRead(history,id),id,references,raw.match_metrics);
+    }:App.request;
+    const loader=window.DiscoveryArchive.createLoader({request,current:()=>active(ctx),changed:result=>{
+      const busy=result.status==='loading';ctx.body.setAttribute('aria-busy',String(busy));output.setAttribute('aria-busy',String(busy));recent.disabled=busy;past.disabled=busy||!!window.DiscoveryApi?.mctsRead;recent.setAttribute('aria-pressed',String(!older));past.setAttribute('aria-pressed',String(older));controls.replaceChildren();
       if(busy){state(output,tr('generated.players.loading','Loading…'));return;}
       if(result.status==='error'){failure(output,result.error,()=>loader.retry());return;}
       if(result.status!=='ready')return;output.replaceChildren();const entries=rows(result.data);
-      renderPlayerCharts(output,entries,older);
-      const prev=button('‹ '+tr('generated.players.previous','Previous'),()=>{pageNumber--;void load();}),next=button(tr('generated.players.next','Next')+' ›',()=>{pageNumber++;void load();});prev.disabled=pageNumber===1;next.disabled=entries.length<limit;controls.append(n('span','players-meta',(older?tr('history.older','Older'):tr('history.recent','Past 30 days'))+' · '+tr('generated.players.page','Page')+' '+pageNumber),prev,next);
+      const queue=params.get('queue');
+      const chartRows=relay?entries.filter(row=>!row.dodged&&row.stats_kept!==false&&
+        (!/^\d+$/.test(queue)||String(row.queue_id)===queue)).map(row=>({
+          ...row,damage_per_minute:row.dpm,href:'/matches/'+row.match_id+'?player='+id
+        })):entries;
+      renderPlayerCharts(output,chartRows,older,relay);
+      const prev=button('‹ '+tr('generated.players.previous','Previous'),()=>{pageNumber--;void load();}),next=button(tr('generated.players.next','Next')+' ›',()=>{pageNumber++;void load();});prev.disabled=pageNumber===1;next.disabled=entries.length<limit||!!window.DiscoveryApi?.mctsRead;controls.append(n('span','players-meta',(older?tr('history.older','Older'):recentLabel)+' · '+tr('generated.players.page','Page')+' '+pageNumber),prev,next);
     }});
-    const load=()=>loader.run(window.DiscoveryArchive.playerCharts(id,older,limit,(pageNumber-1)*limit),{older,page:pageNumber});void load();
+    const route=relay?window.DiscoveryArchive.playerMatches:window.DiscoveryArchive.playerCharts;
+    const load=()=>loader.run(route(id,older,limit,(pageNumber-1)*limit),{older,page:pageNumber});void load();
   }
   function renderPlayerCharts(output,entries,older,mcts=false) {
     output.replaceChildren();
@@ -942,38 +805,6 @@
     }
     if(!output.children.length)output.append(paragraph(older&&!entries.length?tr('history.noOlderData','No older data found.'):tr('generated.stats.noKdaDataAvailable','No chart data available.')));
   }
-  async function mctsPlayerCharts(ctx,id,url) {
-    const older=url.searchParams.get('older')==='1',limit=50;
-    const offset=/^\d{1,7}$/.test(url.searchParams.get('offset'))?Number(url.searchParams.get('offset')):0;
-    const pageNumber=1+Math.floor(offset/limit);
-    const history=await mctsRecent(ctx,id,older,offset);
-    if(!active(ctx))return;
-    const entries=history.filter(row=>!row.dodged&&row.stats_kept!==false).map(row=>({
-      ...row,damage_per_minute:row.dpm,href:'/matches/'+row.match_id+'?player='+id
-    }));
-    const sources=n('div','players-controls'),output=n('div'),controls=n('div','players-profile-match-controls');
-    ctx.body.replaceChildren(sources,output,controls);
-    let queue=url.searchParams.get('queue');
-    if(!/^\d{1,9}$/.test(queue))queue='all';
-    const navigate=(past,next)=>{
-      const params=new URLSearchParams();
-      if(past)params.set('older','1');
-      if(next>0)params.set('offset',String(next));
-      if(queue!=='all')params.set('queue',queue);
-      App.navigate('/stats/player/'+id+'/charts'+(params.size?'?'+params:''));
-    };
-    const recent=tr('generated.players.recentMatches','Recent matches');
-    sources.append(button(recent,()=>navigate(false,0),!older),button(tr('history.loadOlderData','Load older data'),()=>navigate(true,0),older));
-    const queues=[...new Set(entries.map(row=>row.queue_id))];
-    if(queue!=='all'&&!queues.includes(Number(queue)))queues.push(Number(queue));
-    const draw=()=>renderPlayerCharts(output,entries.filter(row=>queue==='all'||String(row.queue_id)===queue),older,true);
-    if(queues.length)sources.append(select(tr('playerTrends.queue','Queue'),[['all',privateScopeName('all')],...trendQueues({queues})],queue,value=>{queue=value;draw();}));
-    draw();
-    const prev=button('‹ '+tr('generated.players.previous','Previous'),()=>navigate(older,offset-limit));
-    const next=button(tr('generated.players.next','Next')+' ›',()=>navigate(older,offset+limit));
-    prev.disabled=offset===0;next.disabled=history.length<limit;
-    controls.append(n('span','players-meta',(older?tr('history.older','Older'):recent)+' · '+tr('generated.players.page','Page')+' '+pageNumber),prev,next);
-  }
 
   async function profileEvidence(ctx,id,host,before) {
     try {
@@ -998,9 +829,6 @@
     const load=async()=>{
       controller?.abort();controller=new AbortController();
       const current=++sequence;
-      // Overview has no preloaded match window; opening the Matches tab owns
-      // that 50-event read. Keep the existing empty state until it exists.
-      if(mctsMode()&&!ctx.mctsHistory){state(output,tr('playerTrends.empty','No trend data available.'));return;}
       state(output,tr('generated.players.loading','Loading…'));
       try{
         if(mctsMode()&&!source){
@@ -1019,14 +847,30 @@
         if(mctsMode()&&previewDenied(error)){clearPreview(ctx,id,error);return;}
         failure(output,error,load);
       }
-    };void load();return section;
+    };
+    if(mctsMode()&&typeof IntersectionObserver==='function'){
+      const observer=new IntersectionObserver(entries=>{
+        if(!active(ctx)||!section.isConnected){observer.disconnect();return;}
+        if(!entries.some(entry=>entry.isIntersecting))return;
+        observer.disconnect();
+        if(active(ctx))void load();
+      });
+      observer.observe(section);
+    }else void load();
+    return section;
   }
   function renderProfileOverview(ctx,id,raw,player) {
-    const grid=n('div','players-profile-grid'),left=n('div','players-profile-left'),right=n('aside','players-profile-right');ctx.body.append(grid);grid.append(left,right);if(mctsMode())mctsAccount(ctx,id,raw,player,left,right);
-    else {left.append(profileAccount(player));right.append(profileRanked(player,raw));}
+    const grid=n('div','players-profile-grid'),left=n('div','players-profile-left'),right=n('aside','players-profile-right');ctx.body.append(grid);grid.append(left,right);left.append(profileAccount(player));right.append(profileRanked(player,raw));
     const access=raw.access??player.access;if(access&&access.fullAccess===false)left.append(n('p','players-note',ui('discovery.players.limitedProfile','This profile has limited access. Sign in and complete the required account verification for full statistics.')));
+    if(mctsMode()) {
+      const account=left.querySelector('.players-profile-account');
+      void mctsCareer(id,new URL(ctx.mctsPath,location.origin),null).then(entries=>{
+        if(!active(ctx)||!entries.length)return;
+        const {wins,losses}=previewTotals(entries);
+        account.replaceWith(profileAccount({...player,wins,losses}));
+      },error=>{if(previewDenied(error))clearPreview(ctx,id,error);});
+    }
     left.append(profileTrends(ctx,id));
-    if(mctsMode()&&ctx.mctsHistory)left.append(profileRecentMatches(ctx,id,false,null,true));
   }
   // Paladins account level from XP: T(L) = 10,000 x L x (L+3) XP to reach L+1.
   // level = 1 + floor((sqrt(9 + xp/2500) - 3) / 2), capped at 999.
@@ -1208,7 +1052,6 @@
   // The local relay serves normal public URLs. Recheck the identity on each visit and
   // coalesce in-flight reads only. Filters operate on this view's validated snapshot.
   const previewRequests=new Map();
-  const openedMatchTabs=new Set();
   async function previewRead(path) {
     if(previewRequests.has(path))return previewRequests.get(path);
     const get=route=>App.request(route,{timeoutMs:30000,retries:0});
@@ -1263,20 +1106,6 @@
     ctx.main.append(ctx.body);
     failure(ctx.body,error?.data?.reason==='source_private_profile'?{status:404}:error);
   }
-  const sourceCounters=['distance_traveled','kills_fire_giant','kills_gold_fury','kills_phoenix',
-    'kills_siege_juggernaut','kills_wild_juggernaut','kills_bull_king'];
-  const extraCounters=[
-    ['kills_first_blood','firstBlood','First blood'],['kills_double','doubleKills','Double kills'],
-    ['kills_triple','tripleKills','Triple kills'],['kills_quadra','quadraKill','Quadra kills'],
-    ['kills_penta','pentaKill','Penta kills'],['spree_killing','spree','Killing sprees'],
-    ['spree_shutdown','shutdown','Shutdowns'],['accolade_revenge','revenge','Revenge'],
-    ['minion_kills','minionKills','Minion kills'],['building_kills','buildingKills','Structure kills'],
-    ['kills_single','singleKills','Single kills'],['camps_cleared','campsCleared','Camps cleared'],
-    ['spree_rampage','rampage','Rampage'],['spree_unstoppable','unstoppable','Unstoppable'],
-    ['spree_divine','divine','Divine'],['spree_immortal','immortal','Immortal'],['spree_godlike','godlike','Godlike'],
-    ['accolade_no_scope','noScope','No scope'],['accolade_hold_the_line','holdLine','Hold the line'],
-    ['accolade_tower_dive','towerDive','Tower dive'],['accolade_obj_steal','objectiveSteal','Objective steals']
-  ];
   function mctsMode() {return window.DiscoveryApi?.mctsPreview===true;}
   function mctsKda(kills,deaths,assists) {
     if([kills,deaths,assists].some(value=>counter(value)==null)||deaths===0)return null;
@@ -1380,74 +1209,15 @@
     if(capture?data?.previewReference!=='MCTS capture':data?.previewReference!=null)throw new Error('Career source mismatch');
     return careerRows(data,id,references);
   }
-  async function mctsRecent(ctx,id,older=false,offset=null) {
-    // Overview and trends share a single validated window. Standalone charts
-    // request one explicit page and never include retained rows by default.
-    const windowRead=offset==null;
-    if(windowRead&&ctx.mctsHistory)return ctx.mctsHistory;
+  async function mctsRecent(ctx,id) {
+    if(ctx.mctsHistory)return ctx.mctsHistory;
     const load=async()=>{
-      // The relay supplies a maximum of 50 current events, without a cursor.
-      const path=window.DiscoveryArchive.playerMatches(id,older,50,offset??0);
+      const path=window.DiscoveryArchive.playerMatches(id,false,50,0);
       const [data,references]=await Promise.all([previewRead(path),championReferences().catch(()=>null)]);
       return recentRows(publicRead(data,id),id,references,ctx.mctsIdentity.match_metrics);
     };
-    if(!windowRead)return load();
     ctx.mctsHistory=load();
     try{return await ctx.mctsHistory;}catch(error){ctx.mctsHistory=null;throw error;}
-  }
-  function mctsAccount(ctx,id,raw,player,left,right){
-    let account,careerSnapshot,recentTotals;
-    const url=new URL(ctx.mctsPath,location.origin);
-    const paint=(entries,label,career=false)=>{
-      if(!active(ctx))return;
-      if(career)careerSnapshot={entries,label};
-      else if(entries.length){
-        const counted=entries.filter(row=>!row.dodged&&row.stats_kept!==false);
-        const rates=[['kpm','common.metrics.kpm','Kills/min'],['deaths_per_minute','common.metrics.deathsPerMinute','Deaths/min'],
-          ['dpm','common.metrics.dpm','DPM'],['hpm','common.metrics.hpm','HPM'],['spm','common.metrics.spm','SPM'],
-          ['gpm','common.metrics.cpm','CPM'],['shpm','common.metrics.shpm','SHPM']]
-          .map(([key,label,title])=>[tr(label,title),mctsTrendValue(counted,key).value])
-          .filter(([,value])=>Number.isFinite(value)).map(([label,value])=>[label,value.toFixed(2)]);
-        recentTotals={...previewTotals(counted),rates,lastPlayed:counted[0]?.entry_datetime,
-          dodges:entries.filter(row=>row.dodged).length};
-      }
-      if(careerSnapshot){({entries,label}=careerSnapshot);career=true;}
-      const played=entries.filter(row=>!row.dodged&&row.stats_kept!==false);
-      const totals=previewTotals(played),ranked=previewTotals(played.filter(row=>row.queue_id===486));
-      const champions=played.length&&played.every(row=>positive(row.champion_id))?new Set(played.map(row=>row.champion_resolved_id||row.champion_id)).size:null;
-      // Career already carries dated, played events. The overview must not
-      // issue a history request or use a ranked-only date for all queues.
-      const lastPlayed=played.reduce((latest,row)=>{
-        const at=row.last_played??row.entry_datetime;
-        return Number.isFinite(Date.parse(at))&&(!latest||Date.parse(at)>Date.parse(latest))?at:latest;
-      },recentTotals?.lastPlayed);
-      const snapshot={...player,wins:totals.wins,losses:totals.losses,
-        mctsSummary:{label,totals,ranked,champions,lastPlayed,recent:recentTotals,seconds:career?(player.played_seconds??player.champion_played_seconds):totals.total('duration_seconds'),dodges:!career&&entries.length?entries.filter(row=>row.dodged).length:null}};
-      const card=profileAccount(snapshot);
-      if(account)account.replaceWith(card);else left.append(card);
-      account=card;
-      right.replaceChildren(profileRanked(snapshot,raw));
-
-    };
-    const recent=tr('generated.players.recentMatches','Recent matches');
-    const refused=error=>{if(previewDenied(error))clearPreview(ctx,id,error);};
-    if(openedMatchTabs.has(id)){
-      paint([],tr('generated.players.loading','Loading…'));
-      void mctsRecent(ctx,id).then(rows=>paint(rows,recent),error=>{
-        refused(error);
-        paint([],tr('discovery.players.loadFailed','This section could not be loaded.'));
-      });
-    }else{
-      account=profileAccount(player);
-      left.append(account);
-      right.append(profileRanked(player,raw));
-    }
-    // The full career always supersedes a partial recent window. Never combine them.
-    void mctsCareer(id,url,null).then(rows=>{
-      if(!rows.length)return;
-      const label=tr('discovery.players.career','Career');
-      paint(rows,url.searchParams.get('reference')==='capture'?label+' · '+tr('mctsProfile.capturedAt','Captured'):label,true);
-    },refused);
   }
   async function previewProfile(ctx,id,child,url,view) {
     const raw=publicRead(await previewRead('/players/'+id),id);
@@ -1461,7 +1231,6 @@
     await profileShell(ctx,id,raw,player,child,true);
     if(!active(ctx))return;
     try{
-      if(child==='charts')return await mctsPlayerCharts(ctx,id,url);
       // The champion trends section opens immediately. Join its on-page
       // window after the identity verdict, alongside the career projection.
       if(child==='champions'&&window.DiscoveryApi?.mctsRead&&!url.searchParams.has('reference')){
@@ -1555,7 +1324,6 @@
     if(!child) {
       renderProfileOverview(ctx,id,raw,player);
     } else if(child==='matches') {
-      openedMatchTabs.add(id);
       ctx.body.append(profileRecentMatches(ctx,id));
     } else if(child==='champions') {
       await championsView(ctx,id,url);
@@ -1698,27 +1466,16 @@
     header.append(n('h2','players-section-title',tr('generated.players.playerLoadouts','Player loadouts')));
     if(!relay){
       const actions=n('div','players-controls');refreshControl(ctx,actions,tr('generated.players.refreshAllLoadouts','Refresh all loadouts'),'/players/'+id+'/loadouts/refresh',data.freshness,async()=>{if(active(ctx))await showProfile(url.pathname+url.search,[null,id,'loadouts']);});header.append(actions);
+    }else{
+      const actions=n('div','players-controls');
+      actions.append(button(tr('generated.players.refreshAllLoadouts','Refresh all loadouts'),()=>{if(active(ctx))void showProfile(ctx.mctsPath,[null,id,'loadouts']);}));
+      header.append(actions);
     }
     ctx.body.append(header);
     if(data.refresh_error)ctx.body.append(n('p','players-note',data.refresh_error));
-    // A native loadout id without a champion, talent or card reference
-    // cannot establish an empty collection for any particular champion.
     const other=relay?data.other:[];
     const unassigned=other.some(row=>!positive(row.champion_id)&&(row.type_value_id==null||row.type_value_id===17000));
     if(!championId){
-      if(other.length){
-        const details=n('details','players-section');
-        const title=unassigned?tr('mctsProfile.loadoutsUnassigned','MCTS returned loadout IDs without enough information to identify their champions.'):
-          'MCTS · '+tr('generated.players.playerLoadouts','Player loadouts');
-        details.append(n('summary','players-inline-link',title+' ('+fmt(other.length)+')'));
-        table(details,[tr('generated.matches.loadout','Loadout'),tr('generated.players.name','Name'),
-          tr('common.playerChampions.champion','Champion'),'type_value_id','sort_order',tr('generated.matches.items','Items')],
-          other.map(row=>[row.id?'#'+row.id:'—',row.loadout_name&&!/^\*+$/.test(row.loadout_name)?row.loadout_name:'—',
-            row.champion_name||(row.champion_id?'#'+row.champion_id:'—'),String(row.type_value_id??'—'),String(row.sort_order??'—'),
-            row.card_ids.map((cid,i)=>(row.card_names[i]||'#'+cid)+(row.card_levels[i]==null?'':' × '+row.card_levels[i])).join(' · ')||'—']),
-          tr('generated.players.playerLoadouts','Player loadouts'));
-        ctx.body.append(details);
-      }
       if(relay&&!data.loadouts.length&&!other.length)ctx.body.append(paragraph(tr('mctsProfile.noLoadouts','No loadouts were captured.')));
       const counts=new Map();for(const row of data.loadouts)counts.set(Number(row.champion_id),(counts.get(Number(row.champion_id))||0)+1);
       for(const [role,key] of [['Frontline','common.roles.frontline'],['Damage','common.roles.damage'],['Flank','common.roles.flank'],['Support','common.roles.support']]){

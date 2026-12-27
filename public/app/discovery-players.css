@@ -410,11 +410,7 @@ a.players-directory-card:focus-visible,.players-directory-card a:focus-visible {
 .players-ranked-identity img { width:40px; height:40px; object-fit:contain; }
 .players-ranked-details { flex:1; min-width:0; padding-left:12px; border-left:1px solid var(--pc-glass-border); }
 .players-ranked-details .players-profile-stats { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 10px; }
-.players-ranked-details .players-profile-stat { gap:4px; }
-.players-ranked-details .players-profile-stat dd { font-size:12px; overflow-wrap:normal; }
-.players-ranked-details .players-profile-stats.players-ranked-standing { grid-template-columns:minmax(0,1fr); }
-.players-ranked-standing .players-profile-stat dt,
-.players-ranked-standing .players-profile-stat dd { min-width:0; overflow-wrap:anywhere; }
+.players-ranked-details .players-profile-stat dd { font-size:12px; }
 .players-ranked-record,.players-glicko-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; text-align:center; margin:12px 0 0; padding-top:10px; border-top:1px solid var(--pc-glass-border); }
 .players-ranked-record > div,.players-glicko-grid > div { display:grid; gap:4px; }
 .players-ranked-record dd,.players-glicko-grid dd { margin:0; font-size:14px; font-weight:600; }

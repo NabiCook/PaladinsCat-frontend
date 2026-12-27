@@ -43,6 +43,7 @@ class Element {
     remove: name => { this.className = this.className.replace(name, ''); },
   };
   children = [];
+  style = {};
   dataset = {};
   events = {};
   attributes = {};
@@ -122,7 +123,7 @@ async function visit({ response = matchData(), query = '?player=42', identity = 
   const [, show] = routes.find(([pattern]) => pattern.test?.(url));
   await show(path, [url, id]);
   await setImmediate();
-  return { host, requests, rendered, clipboard, moderation, app, document };
+  return { features:window.DiscoveryMatchFeatures,host, requests, rendered, clipboard, moderation, app, document };
 }
 
 test('MCTS full detail keeps both private slots, unknown metrics, zero and team totals distinct', async () => {
@@ -256,11 +257,16 @@ test('live snapshots restore native levels, platform and mastery only for the ma
   assert.equal(requests.length,1);
   assert.match(rendered[0],/338/);
   assert.match(rendered[0],/Platform_Steam/);
-  assert.ok(host.querySelector('.match-matchup').byText('47512345'));
-  assert.ok(host.querySelector('.match-matchup').querySelectorAll('img').some(image=>image.src==='/player-avatars/24177.png' || image.getAttribute('src')==='/player-avatars/24177.png'));
-  assert.ok(host.querySelector('.match-matchup').byText('Grandmaster'));
-  assert.ok(host.querySelector('.match-matchup').byText('Dodged'));
-  assert.ok(host.querySelector('.match-statistics').byText('Bot damage'));
+  const matchup=host.querySelector('.match-matchup');
+  assert.ok(matchup);
+  assert.equal(matchup.querySelectorAll('.match-matchup-card').length,10);
+  assert.equal(matchup.querySelectorAll('.match-record').length,20);
+  assert.equal(row.profile_snapshot.mastery_xp,47512345);
+  assert.equal(row.profile_snapshot.kbm_peak_tier,27);
+  assert.equal(row.profile_snapshot.kbm_dodges,3);
+  assert.equal(row.profile_snapshot.avatar,'24177');
+  assert.equal(row.damage_bot,7);
+  assert.equal(host.byText('Bot damage'),undefined);
   player.profile_snapshot.champion_id+=1;
   assert.throws(()=>normalizeDetail(src,Number(id)),/snapshot/);
   player.profile_snapshot.champion_id=player.champion_id;
@@ -280,29 +286,31 @@ test('verified rates use match duration for every player and preserve missing co
   item.players[1].healing_self = 0;
   Object.assign(item.players[2], { kills: 8, deaths: 2, assists: 5, kda: 99 });
   item.fact.players = structuredClone(item.players);
-  const { host } = await visit({ response, identity: { id: 3, linked_player_id: 42 } });
-  assert.ok(host.byText('Bot kills'));
-  assert.ok(host.byText('Longest killing spree'));
-  assert.ok(host.byText('Highest multikill'));
-  assert.equal(host.byText('Structure damage'), undefined);
-  assert.equal(host.byText('WPM'), undefined);
+  const { host,features } = await visit({ response, identity: { id: 3, linked_player_id: 42 } });
+  const {players}=await features.prepare(response);
+  assert.equal(players[0].kills_bot,2);
+  assert.equal(players[0].killing_spree_max,7);
+  assert.equal(players[0].multi_kill_max,3);
+  assert.equal(host.byText('Bot kills'),undefined);
+  assert.equal(host.byText('Structure damage'),undefined);
+  assert.ok(host.byText('WPM'));
   const cards = host.querySelectorAll('.match-stat-card');
   const stat = (idx, name) => cards[idx].all().find(n => n.children[0]?.textContent === name)?.children[1].textContent;
   assert.equal(stat(1, 'KDA'), '—');
   assert.equal(stat(2, 'KDA'), '5.25');
-  assert.equal(stat(0, 'Match level'),'12');
-  assert.equal(stat(0, 'Mastery at match'),'21');
-  assert.equal(stat(0, 'SHPM'),'42');
-  assert.equal(stat(1, 'SHPM'),'0');
-  assert.equal(stat(2, 'SHPM'),'—');
+  assert.equal(players[0].level,12);
+  assert.equal(players[0].mastery_level,21);
+  assert.equal(players[0].self_healing_per_minute,42);
+  assert.equal(players[1].self_healing_per_minute,0);
+  assert.equal(players[2].self_healing_per_minute,null);
   assert.equal(item.fact.players[2].kda, 99);
   assert.equal(stat(0, 'DPM'), '50');
   assert.equal(stat(1, 'DPM'), '50');
   assert.equal(stat(2, 'DPM'), '50');
   assert.equal(stat(0, 'HPM'), '—');
   assert.equal(stat(2, 'HPM'), '0');
-  assert.equal(stat(0, 'Longest killing spree'), '7');
-  assert.equal(stat(2, 'Longest killing spree'), '—');
+  assert.equal(stat(0, 'Longest killing spree'),undefined);
+  assert.equal(stat(2, 'Longest killing spree'),undefined);
   assert.equal(item.fact.players[0].damage_per_minute, undefined);
 });
 

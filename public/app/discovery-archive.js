@@ -49,6 +49,11 @@
     if (typeof player.dnd === 'boolean') identity.dnd = player.dnd;
     if (typeof player.streaming === 'boolean') identity.streaming = player.streaming;
     if (typeof player.verified === 'boolean') identity.game_verified = player.verified;
+    // Bind only semantically equivalent fields to the existing player cards.
+    // Ranked dodges are not leaves. An event time is not a login time.
+    if (identity.champion_xp != null) identity.total_worshippers = identity.champion_xp;
+    const played = identity.played_seconds ?? identity.champion_played_seconds;
+    if (played != null) identity.minutes_played = Math.floor(played / 60);
     return identity;
   }
   /** The wrapper history column allowlist (backend validate_history_rows):
