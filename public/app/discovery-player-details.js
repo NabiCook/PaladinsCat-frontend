@@ -784,7 +784,7 @@
       ...(player.kbm_region_id>0?[[tr('generated.players.region','Region'),({1:'North America',2:'Europe'})[player.kbm_region_id]||'#'+player.kbm_region_id]]:[]),
       ...(player.kbm_recommended_tier!=null?[[tr('mctsProfile.recommendedTier','Recommended tier'),profileRank(player.kbm_recommended_tier,null).name]]:[]),
       ...(Number.isFinite(Date.parse(player.kbm_last_played))?[[tr('generated.players.lastObserved','Last observed'),date(player.kbm_last_played)]]:[])
-    ]);
+    ]).classList.add('players-ranked-standing');
     else if(rankedTotals)profileStats(details,[
       [tr('generated.players.kills','Kills'),fmt(rankedTotals.kills)],
       [tr('generated.players.deaths','Deaths'),fmt(rankedTotals.deaths)],
