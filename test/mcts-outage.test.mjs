@@ -17,6 +17,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
+import { TIER_NAMES, getRankIconPath, resolveEffectiveTier } from '../lib/tier-utils.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1002,6 +1003,7 @@ test('MCTS uses the same Master and Grandmaster leaderboard boundaries as tier-u
     const page=app.page('player-'+PID+'-overview'),heading=queryOne(page,'.players-profile-ranked');
     assert.ok(heading.textContent.includes(expected));
     assert.equal(valuesOf(queryOne(heading,'.players-ranked-details'))[0],rank);
+    assert.equal(queryOne(queryOne(heading,'.players-ranked-identity'),'img').src,getRankIconPath(26,position));
     const card=queryOne(page,'.players-profile-account');
     assert.ok(card.textContent.includes('Streaming'));
     assert.ok(card.textContent.includes('Do not disturb'));
@@ -1038,14 +1040,18 @@ test('a league tier alone preserves the ranked queue record without creating TP 
     {champion_id:2479,queue_id:424,wins:50,losses:60,kills:12,deaths:13,assists:5},
     {champion_id:2479,queue_id:486,wins:9,losses:1,kills:7,deaths:3,assists:4}
   ]};
-  for(const [tier,expected] of [[0,'Unranked'],[12,'Gold IV'],[21,'Diamond V'],[27,'Grandmaster']]){
+  for(const tier of Object.keys(TIER_NAMES).map(Number)){
+    const expected=resolveEffectiveTier(tier,0).displayName;
     const profile=markedProfile();
     Object.assign(profile.player,{kbm_tier:tier,kbm_losses:55});
     const {app}=previewSpa({[previewBase]:profile,[previewHistory]:previewRows,[previewCareer]:career});
     app.navigate(previewBase);
     await settle(8);
     const page=app.page('player-'+PID+'-overview'),rank=queryOne(page,'.players-profile-ranked');
-    assert.ok(queryOne(page,'.players-profile-account-top').textContent.includes(expected));
+    const badge=queryOne(queryOne(page,'.players-profile-account-top'),'.players-profile-rank');
+    assert.equal(badge.textContent,expected);
+    assert.equal(queryOne(badge,'img').src,getRankIconPath(tier,0));
+    assert.equal(queryOne(queryOne(rank,'.players-ranked-identity'),'img').src,getRankIconPath(tier,0));
     assert.ok(rank.textContent.includes(expected));
     assert.match(rank.textContent,/Career · Ranked Siege/);
     assert.doesNotMatch(rank.textContent,/ TP/);
