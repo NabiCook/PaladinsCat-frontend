@@ -166,6 +166,55 @@
     host.append(section);
     for (const row of section.querySelectorAll('.match-build-row')) void row.discoveryRefreshTrends?.();
   }
+  // Profile and career reads are optional. Never block the initial match request,
+  // fetch a masked participant or start a second batch on a sort change.
+  function visibleMatchup(matchup, detail, current, records, draw) {
+    if (!mctsPreview(detail) || !window.DiscoveryApi?.mctsRead || detail.access?.tier !== 'verified' ||
+        typeof IntersectionObserver !== 'function') return;
+    const pending = detail.players.filter(p => p.player_id > 0 && p.private_slot == null &&
+      p.profile_snapshot?.player_id === p.player_id);
+    const controller = new AbortController();
+    const {signal} = controller;
+    let visible = false, running = 0;
+    function stop() {
+      observer.disconnect();
+      document.removeEventListener('discovery:view-changed', leave);
+      controller.abort();
+    }
+    function leave() { if (!current()) stop(); }
+    const get = route => App.request(route, {signal, retries:0, timeoutMs:10000});
+    async function next() {
+      running++;
+      try {
+        const {matchupRecord} = await import('./discovery-mcts-live.mjs?v=1');
+        while (visible && pending.length && !signal.aborted && current()) {
+          const player = pending.shift();
+          try {
+            const record = await matchupRecord(get, player);
+            if (record && current() && !signal.aborted) {
+              records.set(player.player_id, record);
+              draw();
+            }
+          } catch (error) {
+            if ([401,429,503].includes(error.status)) stop();
+          }
+        }
+      } catch {
+        stop();
+      } finally {
+        running--;
+        if (!running && (!pending.length || !current())) stop();
+      }
+    }
+    const observer = new IntersectionObserver(entries => {
+      visible = entries.some(entry => entry.isIntersecting);
+      if (!current()) return stop();
+      while (visible && running < 2 && pending.length > running) void next();
+    });
+    document.addEventListener('discovery:view-changed', leave);
+    observer.observe(matchup);
+  }
+
   async function render(host, detail, current) {
     const {computeDamageStats,computeTeamAverages,storedProfileForMatch} = await loadLogic(); if(!current())return;
     const columns=[['generated.matches.player','Player'],['generated.matches.credits','Credits'],['common.metrics.cpm','CPM'],['common.metrics.ecpm','ECPM'],['common.metrics.kda','KDA'],['generated.matches.objective','Objective'],['generated.matches.damage','Damage'],['common.metrics.dpm','DPM'],['generated.matches.weapon','Weapon'],['common.metrics.wpm','WPM'],['generated.match.stats.abil','Ability'],['common.metrics.apm','APM'],['generated.matches.taken','Taken'],['generated.matches.shielding','Shielding'],['common.metrics.spm','SPM'],['generated.matches.healing','Healing'],['common.metrics.hpm','HPM'],['generated.match.stats.self','Self healing'],['common.metrics.afk','AFK']];
@@ -177,8 +226,14 @@
     const mobile=node('div','match-statistics-mobile');for(const team of [1,2]){const labelNode=node('h3','match-team-divider');label(labelNode,'generated.matches.team'+team,'Team '+team);mobile.append(labelNode);for(const player of players.filter(p=>Number(p.task_force)===team)){const card=node('article','match-stat-card'),identity=node('div','match-stat-player');addIdentity(identity,player);card.append(identity);const vals=values(player);for(const group of groups){const heading=node('h4','match-metric-heading');label(heading,group.key,group.fallback);card.append(heading);const list=node('dl','match-stat-grid');for(const i of group.indices.slice(1)){const [key,fallback]=columns[i],cell=node('div'),name=node('dt');label(name,key,fallback);cell.append(name,node('dd','',vals[i-1]));list.append(cell);}card.append(list);}mobile.append(card);}}statistics.append(mobile);host.append(statistics);
     const matchup=panel(t('generated.matches.playerMatchup','Player matchup'));matchup.classList.add('match-detail-section','match-matchup');const sorting=node('select','match-sort');sorting.setAttribute('aria-label',t('generated.matches.playerMatchup','Player matchup'));for(const [value,key,fallback] of [['player','generated.match.matchup.playerName','Player name'],['tier','generated.match.matchup.tier','Tier'],['tp','common.metrics.tp','TP'],['record','common.playerChampions.winsLosses','W / L']]){const option=node('option');option.value=value;label(option,key,fallback);sorting.append(option);}matchup.append(sorting);const result=node('div','match-matchup-teams');matchup.append(result);
     function record(labelKey,fallback,wins,losses,elo,eloKey){const row=node('div','match-record'),title=node('span','discovery-copy');label(title,labelKey,fallback);const value=wins!=null&&losses!=null?fmt(wins)+' / '+fmt(losses):'—';row.append(title,node('strong','',value));const rateValue=wins!=null&&losses!=null&&Number(wins)+Number(losses)>0?Number(wins)/(Number(wins)+Number(losses))*100:null;const bar=node('span','match-record-bar'),fill=node('span','match-record-fill');fill.style.width=(rateValue==null?(mctsPreview(detail)?0:50):Math.max(0,Math.min(100,rateValue)))+'%';if(mctsPreview(detail)&&rateValue==null)bar.hidden=true;bar.setAttribute('aria-hidden','true');bar.append(fill);row.append(bar,node('span','discovery-copy',rate(rateValue)));const eloLabel=node('span','discovery-copy');label(eloLabel,eloKey,'Elo');row.append(eloLabel,node('strong','',fmt(elo)));return row;}
-    const draw=()=>{result.replaceChildren();for(const team of [1,2]){if(team===2){const divider=node('div','match-versus');label(divider,'generated.matches.vs','VS');result.append(divider);}const teamNode=node('div','match-matchup-team'),teamHeading=node('h3','match-team-heading');label(teamHeading,'generated.matches.team'+team,'Team '+team);teamNode.append(teamHeading);const enriched=players.filter(p=>Number(p.task_force)===team).map(player=>({matchData:player,profileData:storedProfileForMatch(player)}));const ordered=[...enriched].sort((a,b)=>sorting.value==='tier'?String(b.profileData?.kbmTier??b.matchData.league_tier??'').localeCompare(String(a.profileData?.kbmTier??a.matchData.league_tier??''),undefined,{numeric:true}):sorting.value==='tp'?(b.profileData?.kbmPoints??-1)-(a.profileData?.kbmPoints??-1):sorting.value==='record'?(b.profileData?.winRate??-1)-(a.profileData?.winRate??-1):String(a.matchData.player_name??'').localeCompare(String(b.matchData.player_name??'')));const cards=node('div','match-matchup-grid');for(const {matchData:player,profileData:profile} of ordered){const card=node('article','match-matchup-card'),identity=node('div','match-matchup-identity');addIdentity(identity,player);card.append(identity);const party=Number(player.party ?? player.party_number ?? 0);if(Number.isFinite(party)&&party>0){const badge=node('span','match-party',fmt(Math.trunc(party)));badge.title=App.message('common.party.queuedTogether',{number:Math.trunc(party)},'Queued together: {number}');badge.setAttribute('aria-label',App.message('common.party.label',{number:Math.trunc(party)},'Party {number}'));card.append(badge);}const rank=node('div','match-matchup-rank');rank.append(rankValue(player,profile));if(profile?.level!=null){const level=node('span','discovery-copy');label(level,'common.playerChampions.level','Lv. {level}',{level:fmt(profile.level)});rank.append(level);}if(profile?.kbmPoints!=null)rank.append(node('span','discovery-copy',fmt(profile.kbmPoints)+' '+t('common.metrics.tp','TP')));card.append(rank);const champion=profile?.topChampions?.find(c=>c.championName===player.champion_name);card.append(record('generated.matches.champion','Champion',champion?.wins,champion?champion.totalPlays-champion.wins:null,profile?.championElo,'common.metrics.championElo'),record('generated.matches.global','Global',profile?.globalWins,profile?.globalLosses,profile?.queueElo,'common.metrics.playerElo'));cards.append(card);}teamNode.append(cards);const averageTitle=node('h4','match-averages-title');label(averageTitle,'generated.matches.teamAverages','Team averages');teamNode.append(averageTitle);const averages=computeTeamAverages(enriched,App.formatNumber,rate),summary=node('dl','match-team-averages');for(const [key,fallback,value] of [['generated.matches.avgLevel','Avg level',averages.avgLevel],['generated.matches.avgWr','Avg win rate',averages.avgWinRate],['generated.matches.avgPlayerElo','Avg player Elo',averages.avgEloPlus],['generated.matches.avgKda','Avg KDA',averages.avgKDA]]){const pair=node('div'),name=node('dt');label(name,key,fallback);pair.append(name,node('dd','',value));summary.append(pair);}teamNode.append(summary);result.append(teamNode);}};
+    const records = new Map();
+    const profileFor = player => {
+      const snapshot = records.get(player.player_id);
+      return storedProfileForMatch(snapshot ? {...player, profile_snapshot:snapshot} : player);
+    };
+    const draw=()=>{result.replaceChildren();for(const team of [1,2]){if(team===2){const divider=node('div','match-versus');label(divider,'generated.matches.vs','VS');result.append(divider);}const teamNode=node('div','match-matchup-team'),teamHeading=node('h3','match-team-heading');label(teamHeading,'generated.matches.team'+team,'Team '+team);teamNode.append(teamHeading);const enriched=players.filter(p=>Number(p.task_force)===team).map(player=>({matchData:player,profileData:profileFor(player)}));const ordered=[...enriched].sort((a,b)=>sorting.value==='tier'?String(b.profileData?.kbmTier??b.matchData.league_tier??'').localeCompare(String(a.profileData?.kbmTier??a.matchData.league_tier??''),undefined,{numeric:true}):sorting.value==='tp'?(b.profileData?.kbmPoints??-1)-(a.profileData?.kbmPoints??-1):sorting.value==='record'?(b.profileData?.winRate??-1)-(a.profileData?.winRate??-1):String(a.matchData.player_name??'').localeCompare(String(b.matchData.player_name??'')));const cards=node('div','match-matchup-grid');for(const {matchData:player,profileData:profile} of ordered){const card=node('article','match-matchup-card'),identity=node('div','match-matchup-identity');addIdentity(identity,player);card.append(identity);const party=Number(player.party ?? player.party_number ?? 0);if(Number.isFinite(party)&&party>0){const badge=node('span','match-party',fmt(Math.trunc(party)));badge.title=App.message('common.party.queuedTogether',{number:Math.trunc(party)},'Queued together: {number}');badge.setAttribute('aria-label',App.message('common.party.label',{number:Math.trunc(party)},'Party {number}'));card.append(badge);}const rank=node('div','match-matchup-rank');rank.append(rankValue(player,profile));if(profile?.level!=null){const level=node('span','discovery-copy');label(level,'common.playerChampions.level','Lv. {level}',{level:fmt(profile.level)});rank.append(level);}if(profile?.kbmPoints!=null)rank.append(node('span','discovery-copy',fmt(profile.kbmPoints)+' '+t('common.metrics.tp','TP')));card.append(rank);const champion=profile?.topChampions?.find(c=>c.championName===player.champion_name);card.append(record('generated.matches.champion','Champion',champion?.wins,champion?champion.totalPlays-champion.wins:null,profile?.championElo,'common.metrics.championElo'),record('generated.matches.global','Global',profile?.globalWins,profile?.globalLosses,profile?.queueElo,'common.metrics.playerElo'));cards.append(card);}teamNode.append(cards);const averageTitle=node('h4','match-averages-title');label(averageTitle,'generated.matches.teamAverages','Team averages');teamNode.append(averageTitle);const averages=computeTeamAverages(enriched,App.formatNumber,rate),summary=node('dl','match-team-averages');for(const [key,fallback,value] of [['generated.matches.avgLevel','Avg level',averages.avgLevel],['generated.matches.avgWr','Avg win rate',averages.avgWinRate],['generated.matches.avgPlayerElo','Avg player Elo',averages.avgEloPlus],['generated.matches.avgKda','Avg KDA',averages.avgKDA]]){const pair=node('div'),name=node('dt');label(name,key,fallback);pair.append(name,node('dd','',value));summary.append(pair);}teamNode.append(summary);result.append(teamNode);}};
     sorting.addEventListener('change',draw);draw();host.append(matchup);
+    visibleMatchup(matchup, detail, current, records, draw);
   }
 
   // Scope is part of the cache key: a different lobby range must never reuse a sample.

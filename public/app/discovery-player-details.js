@@ -710,7 +710,7 @@
   function profileChampionCell(row) {const box=n('span','players-profile-match-champion');box.append(profileMatchIcon(row.champion_name),n('span','',row.champion_name||'—'));return box;}
   function profileMatchResult(row) {if(mctsMode()&&row.dodged)return n('span','players-profile-match-result',tr('generated.players.dodged','Dodged'));const winner=String(row.win_status||'').toLowerCase(),el=n('span','players-profile-match-result',winner==='winner'?tr('generated.players.win','Win'):winner==='loser'?tr('generated.players.loss','Loss'):(row.win_status||'—'));if(winner==='winner'||winner==='loser')el.classList.add('is-'+winner);return el;}
 
-  function profileMatchMap(row) {if(mctsMode()&&(row.dodged||!row.map))return '—';const name=row.map||tr('generated.players.unknownMap','Unknown map');return Number(row.queue_id)===486?String(name).replace(/^Ranked\s+/i,''):String(name);}
+  function profileMatchMap(row) {if(mctsMode()&&row.dodged)return '—';const name=row.map||tr('generated.players.unknownMap','Unknown map');return Number(row.queue_id)===486?String(name).replace(/^Ranked\s+/i,''):String(name);}
   function profileMatchClock(value) {if(num(value)==null)return '—';const seconds=Math.max(0,Math.round(Number(value)));return String(Math.floor(seconds/60)).padStart(2,'0')+':'+String(seconds%60).padStart(2,'0');}
   function historyQueueName(row) {
     const label=privateQueueName(row);
@@ -724,7 +724,7 @@
   }
   function profileMatchMobile(entries,older) {
     const list=n('div','players-profile-mobile-matches');for(const row of entries){const card=link('',positive(row.match_id)?profileMatchPath(row,older):'/matches','players-profile-mobile-match'),copy=n('span','players-profile-mobile-copy'),heading=n('span','players-match-mobile-heading'),scores=n('span','players-profile-mobile-scores');
-      heading.append(n('strong','',row.champion_name||'—'),profileMatchResult(row));copy.append(n('span','players-profile-mobile-id','#'+String(row.match_id??'—')),profileMatchFlags(row),heading,n('span','players-meta',(mctsMode()?historyQueueName(row):Number(row.queue_id)===486?tr('generated.players.ranked','Ranked'):tr('generated.players.casual','Casual'))+(mctsMode()&&!row.map?'':' · '+profileMatchMap(row))),n('span','players-meta',date(row.entry_datetime)));
+      heading.append(n('strong','',row.champion_name||'—'),profileMatchResult(row));copy.append(n('span','players-profile-mobile-id','#'+String(row.match_id??'—')),profileMatchFlags(row),heading,n('span','players-meta',(mctsMode()?historyQueueName(row):Number(row.queue_id)===486?tr('generated.players.ranked','Ranked'):tr('generated.players.casual','Casual'))+(mctsMode()&&row.dodged?'':' · '+profileMatchMap(row))),n('span','players-meta',date(row.entry_datetime)));
       scores.append(n('strong','',[row.kills,row.deaths,row.assists].map(fmt).join(' / ')),n('span','players-meta',profileMatchKda(row)+' '+tr('generated.players.kda','KDA')),n('span','players-meta',profileMatchClock(row.duration_seconds)));card.append(profileMatchIcon(row.champion_name),copy,scores);
       list.append(card);
     }return list;

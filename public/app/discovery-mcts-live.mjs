@@ -25,10 +25,30 @@ function projection(withBuilds) {
     createMctsProjection({ champions, cards: cards ?? new Map(), talents: talents ?? new Map(), items: items ?? new Map() }));
 }
 
+// Only arena labels survive navigation within this document. A queue rotation
+// or an instance number alone never identifies the arena played.
+const arenas = new Map();
+function arena(row) {
+  if (row.dodged || !Number.isSafeInteger(row.match_id) || row.match_id <= 0 ||
+      !Number.isSafeInteger(row.queue_id) || row.queue_id <= 0) return;
+  const key = row.match_id + "/" + row.queue_id;
+  if (row.map == null) {
+    const seen = arenas.get(key);
+    if (seen) row.map = seen;
+  } else if (typeof row.map === "string" && row.map.trim() && row.map.length <= 100 &&
+             !/^(?:unknown(?: map)?|—)$/i.test(row.map.trim())) {
+    if (arenas.size >= 50 && !arenas.has(key)) arenas.delete(arenas.keys().next().value);
+    // Conflicting labels are ineligible for reuse in either direction.
+    arenas.set(key, arenas.has(key) && arenas.get(key) !== row.map ? null : row.map);
+  }
+}
+
 function history(archive, rows, id) {
-  return archive.mctsHistory(rows, id).map(row => ({
-    ...row, entry_datetime: utc(row.entry_datetime), win_status: row.dodged ? null : row.win_status,
-  }));
+  return archive.mctsHistory(rows, id).map(row => {
+    const result = { ...row, entry_datetime: utc(row.entry_datetime), win_status: row.dodged ? null : row.win_status };
+    arena(result);
+    return result;
+  });
 }
 
 async function scoreboard(archive, get, raw, id, focus, data) {
@@ -71,7 +91,10 @@ async function scoreboard(archive, get, raw, id, focus, data) {
       const name = data.championName(slot.champion_id);
       return name ? {match_id:id, ban_slot:slot.ban_slot, champion_id:slot.champion_id, champion_name:name} : null;
     }) : null;
-  return data.normalizeDetail({ ...item, match, bans: draft?.every(Boolean) ? draft : null }, id);
+  const result = data.normalizeDetail({ ...item, match, bans: draft?.every(Boolean) ? draft : null }, id);
+  archive.mctsMatchDetail(result, id);
+  arena(result.matches[0].match);
+  return result;
 }
 
 export async function websiteRead(get, path, archive = window.DiscoveryArchive) {
@@ -109,4 +132,39 @@ export async function websiteRead(get, path, archive = window.DiscoveryArchive) 
     result = await scoreboard(archive, get, raw, id, params.get("player"), data);
   }
   return { ...result, access: raw.access };
+}
+
+// Current public records for the existing verified matchup cards. Keep them
+// separate from match-time facts, Elo snapshots and the scoreboard export.
+export async function matchupRecord(get, player, archive = window.DiscoveryArchive) {
+  const id = player.player_id, snapshot = player.profile_snapshot;
+  if (!(id > 0) || player.private_slot != null || snapshot?.player_id !== id ||
+      snapshot.source !== "mcts" || restricted(snapshot) || restricted(player)) return null;
+  const path = "/players/" + integer(id, 1);
+  const profile = await websiteRead(get, path, archive);
+  checkMarkers(profile.player);
+  const identity = archive.mctsProfile(profile, id);
+  const record = { ...snapshot };
+  if (identity.kbm_tier != null && identity.kbm_tier <= 27) {
+    for (const field of ["kbm_tier", "kbm_points", "kbm_rank"]) {
+      if (identity[field] != null) record[field] = identity[field];
+    }
+  }
+  const career = await websiteRead(get, path + "/mcts-profile", archive).catch(error => {
+    if ([401,403,429].includes(error.status) || error.name === "AbortError") throw error;
+    return null;
+  });
+  if (!career || career.unavailable || career.player_id !== id) return record;
+  const rows = career.champion_stats;
+  function tally(prefix, entries) {
+    if (!entries.length || entries.some(r => r.wins == null || r.losses == null)) return;
+    const wins = entries.reduce((sum,r) => sum + r.wins, 0);
+    const losses = entries.reduce((sum,r) => sum + r.losses, 0);
+    if (!Number.isSafeInteger(wins + losses)) return;
+    record[prefix + "_wins"] = wins;
+    record[prefix + "_losses"] = losses;
+  }
+  tally("global", rows);
+  tally("champion", rows.filter(r => (r.champion_resolved_id || r.champion_id) === player.champion_id));
+  return record;
 }

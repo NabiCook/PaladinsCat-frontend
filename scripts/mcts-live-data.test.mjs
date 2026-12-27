@@ -355,6 +355,28 @@ test("the public dashboard uses session-backed live reads and preserves the gran
   assert.equal(result.matches[0].match.duration_seconds, 1198);
   assert.equal(result.matches[0].players[9].private_slot, 10);
   assert.deepEqual(result.access, access);
+  // Reuse an observed name only on the same game and queue. Never infer a
+  // rotating arena from the queue, and never add a per-row detail request.
+  const beforeMaps = paths.length;
+  const event = responses[profile+"/matches"][0];
+  const matches = () => read(profile+"/matches?limit=50&offset=0");
+  assert.equal((await matches())[0].map, "Ice Mines");
+  assert.equal(paths.length, beforeMaps + 1);
+  event.queue_id = 486;
+  assert.equal((await matches())[0].map, undefined);
+  event.queue_id = 424;
+  event.dodged = true;
+  assert.equal((await matches())[0].map, undefined);
+  event.dodged = false;
+  for (const part of [item, item.fact]) Object.assign(part.match, {map:null,duration_seconds:1198,entry_datetime:event.entry_datetime});
+  const beforeDetail = paths.length;
+  assert.equal((await read(route)).matches[0].match.map, "Ice Mines");
+  assert.equal(paths.length, beforeDetail + 1);
+  event.map = "Fish Market";
+  assert.equal((await matches())[0].map, "Fish Market");
+  delete event.map;
+  assert.equal((await matches())[0].map, undefined);
+  for (const part of [item, item.fact]) part.match.duration_seconds = null;
   responses[profile+"/matches"][0].kills++;
   assert.equal((await read(route)).matches[0].match.duration_seconds, null);
   item.fact.players[9].player_id = 111;
@@ -364,4 +386,46 @@ test("the public dashboard uses session-backed live reads and preserves the gran
   responses[profile+"/champions"].career.player_id++;
   await assert.rejects(read(profile+"/mcts-profile"), /mismatch/);
   await assert.rejects(read(profile+"/mcts-profile?reference=capture"), /Invalid live/);
+});
+
+test("live matchup joins the public player's rank and complete career without changing match facts", async () => {
+  const { matchupRecord } = await import("../public/app/discovery-mcts-live.mjs");
+  const marks = { source: "mcts", stats_eligible: false, authoritative: false, provisional: true };
+  const player = { player_id:id, champion_id:2092, profile_snapshot:{ source:"mcts", player_id:id, level:505 } };
+  const original = structuredClone(player);
+  const profile = { ...marks, player:{id, name:"Public", kbm_tier:25, kbm_points:0, kbm_rank:133} };
+  const career = { ...marks, player_id:id, career:{ player_id:id, champions:[], matches:[],
+    champion_stats:[
+      {champion_id:2092, queue_id:424, wins:2, losses:1},
+      {champion_id:2092, queue_id:486, wins:8, losses:2},
+      {champion_id:2288, queue_id:486, wins:0, losses:4},
+    ] } };
+  const calls = [];
+  const get = async path => {
+    calls.push(path);
+    return path.includes("/champions?") ? career : profile;
+  };
+  for (const masked of [{...player,player_id:0},{...player,private_slot:4},
+      {...player,profile_snapshot:{...player.profile_snapshot,player_id:id+1}}]) {
+    assert.equal(await matchupRecord(get, masked, archive), null);
+  }
+  assert.equal(calls.length, 0);
+  const record = await matchupRecord(get, player, archive);
+  assert.deepEqual(calls, ["/players/"+id+"?source=mcts&live=1","/players/"+id+"/champions?source=mcts&live=1"]);
+  assert.deepEqual([record.kbm_tier,record.kbm_points,record.kbm_rank],[25,0,133]);
+  assert.deepEqual([record.champion_wins,record.champion_losses,record.global_wins,record.global_losses],[10,3,10,7]);
+  assert.equal(record.queue_elo, undefined);
+  assert.deepEqual(player,original);
+  career.career.champion_stats[2].wins = null;
+  const partial = await matchupRecord(get, player, archive);
+  assert.equal(partial.global_wins, undefined);
+  assert.equal(partial.champion_wins,10);
+  career.career.player_id++;
+  const wrong = await matchupRecord(get, player, archive);
+  assert.equal(wrong.champion_wins, undefined);
+  assert.equal(wrong.kbm_tier,25);
+  profile.player.private_profile=true;
+  const before = calls.length;
+  await assert.rejects(matchupRecord(get,player,archive), /mismatch/);
+  assert.equal(calls.length,before+1);
 });

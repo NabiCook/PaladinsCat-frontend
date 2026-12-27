@@ -1043,6 +1043,8 @@ test('current standing uses only the production ranked panel and distinct option
   await settle(8);
   const matches = app.page('player-' + PID + '-matches');
   assert.match(matches.textContent,/Throne/);
+  assert.ok(queryAll(matches,'.players-match-queue').some(node=>node.textContent.includes('Unknown map')));
+  assert.ok(queryAll(matches,'.players-profile-mobile-copy').some(node=>node.textContent.includes('Unknown map')));
 });
 
 test('MCTS uses the same Master and Grandmaster leaderboard boundaries as tier-utils',async()=>{
