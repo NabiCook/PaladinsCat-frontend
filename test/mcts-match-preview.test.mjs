@@ -183,6 +183,34 @@ test('detail uses verified access tiers, static descriptions, and no secondary r
   assert.equal(host.querySelector('.match-builds'), undefined);
 });
 
+test('MCTS verified private names stay match-only, tagged and distinct from unresolved identities', async () => {
+  const source = matchData().matches[0];
+  source.match.match_id = Number(id);
+  for (const row of source.players) row.match_id = Number(id);
+  Object.assign(source.players[0], { identity_status: 'private', private_account_display_name: 'Name <3' });
+  source.players[5].identity_status = 'unresolved';
+  const response = JSON.parse(JSON.stringify(normalizeDetail(source, Number(id))));
+  const item = response.matches[0];
+  assert.equal(item.fact.players[0].private_account_display_name, 'Name <3');
+  assert.equal(item.fact.players[5].identity_status, 'unresolved');
+  const { host, rendered, requests } = await visit({ response, identity: { user: { id: 3, linked_player_id: 42 } } });
+  assert.equal(rendered.length, 1);
+  assert.match(rendered[0], /Name &lt;3/);
+  assert.match(rendered[0], /status-tag private[^>]*>generated\.matches\.private</);
+  assert.match(rendered[0], /generated\.matches\.unknown/);
+  assert.doesNotMatch(rendered[0], /P-\?+|private-accounts\/|href="\/players\/0"/);
+  const rows = host.querySelectorAll('.match-build-row');
+  assert.ok(rows[0].byText('Name <3 '));
+  assert.equal(rows[0].querySelectorAll('.status-tag').length, 1);
+  const links = rows[0].querySelectorAll('a');
+  assert.equal(links.length, 1);
+  assert.match(links[0].href, /^\/champions\//);
+  assert.equal(rows[5].querySelectorAll('.status-tag').length, 0);
+  assert.equal(requests.length, 1);
+  source.players[0].identity_status = 'unresolved';
+  assert.throws(() => normalizeDetail(source, Number(id)), /Invalid roster display identity/);
+});
+
 test('local adapter resolves catalog IDs, normalizes fact slots, and renders winners and loadouts', async () => {
   const source = matchData().matches[0];
   source.match.match_id = Number(id);
@@ -319,6 +347,9 @@ test('mismatched facts, unsafe masks, provider grants or malformed statistics ca
     item => { item.fact.match.queue_id = 424; },
     item => { item.players[0].private_player_id = 10; },
     item => { item.players[0].private_account_display_name = 'leak'; },
+    item => { Object.assign(item.players[0], { identity_status: 'unresolved', private_account_display_name: 'leak' }); },
+    item => { Object.assign(item.players[0], { identity_status: 'private', private_account_display_name: 'bad\nname' }); },
+    item => { Object.assign(item.players[1], { identity_status: 'private', private_account_display_name: 'leak' }); },
     item => { item.players[1].access = { tier: 'verified' }; },
     item => { item.players[3].healing = -2; },
     item => { item.players[0].kills_bot = '3'; },

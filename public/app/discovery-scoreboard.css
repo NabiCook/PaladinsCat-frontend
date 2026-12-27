@@ -44,14 +44,14 @@
 #browser-scoreboard .brand-name { display: inline-flex; align-items: center; gap: 9px; flex: 0 0 auto; font-size: 16px; font-weight: 800; letter-spacing: -.02em; }
 #browser-scoreboard .brand-line img { width: 24px; height: 24px; object-fit: contain; }
 #browser-scoreboard .status-tags { display: flex; min-width: 0; align-items: center; gap: 5px; }
-#browser-scoreboard .status-tag { display: inline-flex; height: 17px; align-items: center; padding: 0 7px; border: 1px solid rgba(148, 163, 184, .28); border-radius: 999px; color: #cbd5e1; background: rgba(71, 85, 105, .28); font-size: 8px; font-weight: 760; line-height: 1; letter-spacing: .035em; white-space: nowrap; }
+#browser-scoreboard .status-tag, .match-detail-section .status-tag.private { display: inline-flex; height: 17px; align-items: center; padding: 0 7px; border: 1px solid rgba(148, 163, 184, .28); border-radius: 999px; color: #cbd5e1; background: rgba(71, 85, 105, .28); font-size: 8px; font-weight: 760; line-height: 1; letter-spacing: .035em; white-space: nowrap; }
 #browser-scoreboard .status-tag.ranked { color: #f7d877; border-color: rgba(234, 179, 8, .36); background: rgba(161, 98, 7, .25); }
 #browser-scoreboard .status-tag.casual { color: #d1d5db; border-color: rgba(156, 163, 175, .32); background: rgba(75, 85, 99, .3); }
 #browser-scoreboard .status-tag.custom { color: #99f6e4; border-color: rgba(45, 212, 191, .36); background: rgba(15, 118, 110, .26); }
 #browser-scoreboard .status-tag.recovered { color: #86efac; border-color: rgba(34, 197, 94, .34); background: rgba(21, 128, 61, .25); }
 #browser-scoreboard .status-tag.broken { color: #fda4af; border-color: rgba(244, 63, 94, .34); background: rgba(159, 18, 57, .25); }
 #browser-scoreboard .status-tag.limited { color: #fcd34d; border-color: rgba(245, 158, 11, .4); background: rgba(146, 64, 14, .28); }
-#browser-scoreboard .status-tag.private { color: #d8b4fe; border-color: rgba(168, 85, 247, .34); background: rgba(107, 33, 168, .25); }
+#browser-scoreboard .status-tag.private, .match-detail-section .status-tag.private { color: #d8b4fe; border-color: rgba(168, 85, 247, .34); background: rgba(107, 33, 168, .25); }
 #browser-scoreboard .map-line { display: flex; align-items: center; margin-top: 0; white-space: nowrap; }
 #browser-scoreboard .map-name { color: var(--text); font-size: 23px; line-height: 1; font-weight: 760; letter-spacing: -.02em; }
 #browser-scoreboard .map-name.long { max-width: 285px; font-size: 19px; letter-spacing: -.035em; }

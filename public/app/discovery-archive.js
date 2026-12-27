@@ -202,14 +202,24 @@
       }
       if (!marked(player)) throw new Error('MCTS match roster entry failed source validation');
       if (player.player_id === 0) {
-        // Zero ids are only accepted as a safely masked private slot.
+        // A confirmed game name is a match label, never a legacy account link.
+        const label = player.private_account_display_name;
+        if (player.identity_status != null && !['private','unresolved'].includes(player.identity_status)) {
+          throw new Error('Invalid match identity status');
+        }
+        if (label != null && (player.identity_status !== 'private' || typeof label !== 'string' ||
+            !label.trim() || label.length > 128 || Array.from(label).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127))) {
+          throw new Error('Invalid private match display name');
+        }
         if (player.player_name !== 'Private' || player.private_slot !== player.roster_slot ||
-            player.private_player_id != null || player.private_account_display_name != null ||
+            player.private_player_id != null || player.party_id != null ||
             player.private_account_alias != null || player.profile_snapshot != null) {
           throw new Error('MCTS match roster zero id is not a safe mask');
         }
       } else {
-        if (player.private_slot != null) throw new Error('MCTS match roster private slot invalid');
+        if (player.private_slot != null || player.private_account_display_name != null || player.identity_status != null) {
+          throw new Error('MCTS match roster private slot invalid');
+        }
         if (!publicDecimal(player.player_id)) throw new Error('MCTS match roster identity invalid');
         if (player.profile_snapshot != null) {
           const snapshot = player.profile_snapshot;

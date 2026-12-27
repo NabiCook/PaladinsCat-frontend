@@ -370,11 +370,20 @@ export function createMctsProjection({champions, cards, talents, items}) {
       const slot = index + 1;
       if ((row.roster_slot ?? slot) !== slot || (row.match_id ?? matchId) !== matchId) throw new Error("Mixed roster");
       const masked = row.player_id === 0;
+      const status = row.identity_status;
+      const display = label(row.private_account_display_name);
+      if ((status != null && (!masked || !["private", "unresolved"].includes(status))) ||
+          (row.private_account_display_name != null && (status !== "private" || !display ||
+           display.length > 128 || Array.from(display).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)))) {
+        throw new Error("Invalid roster display identity");
+      }
       if (masked ? row.private_slot !== slot || row.player_name !== "Private"
         : (!(native && pendingNames && row.player_name === null) && !label(row.player_name)) || row.private_slot != null || restricted(row)) throw new Error("Invalid identity");
       const champion = nullable(row.champion_id);
       const player = { ...DATA_STATUS, ...builds(row, matchId), match_id: matchId, roster_slot: slot,
         private_slot: masked ? slot : null, player_id: integer(row.player_id), player_name: row.player_name,
+        ...(status && {identity_status: status}),
+        ...(display && {private_account_display_name: display}),
         champion_id: champion, champion_name: championName(champion, row.champion_name),
         task_force: row.task_force, party_id: masked ? null : nullable(row.party_id), party: 0,
         win_status: winner == null ? null : winner === row.task_force ? "Winner" : "Loser" };
