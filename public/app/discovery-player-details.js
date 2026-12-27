@@ -711,6 +711,10 @@
     const card=panel();card.classList.add('players-profile-account');card.setAttribute('aria-label',tr('playerProfile.accountOverview','Account overview'));
     const columns=n('div','players-profile-account-columns'),info=n('div'),overall=n('div','players-profile-overall');
     const top=n('div','players-profile-account-top');
+    if(player.mctsSummary&&player.kbm_tier!=null){
+      top.append(profileRankBadge(player));
+      if(player.kbm_points!=null)top.append(n('span','players-meta',fmt(player.kbm_points)+' '+tr('generated.players.tp','TP')));
+    }
     for(const v of [player.region,player.platform,player.platform_name?'('+player.platform_name+')':null,player.dnd===true?tr('discovery.players.doNotDisturb','Do not disturb'):null,player.streaming===true?tr('discovery.players.streaming','Streaming'):null,player.game_verified===true?tr('discovery.players.gameVerified','Verified in game'):null,num(player.level)!=null?'Lv '+fmt(player.level):null,num(player.mastery_level)!=null?tr('generated.players.mastery','Mastery')+' '+fmt(player.mastery_level):null])if(v){if(top.childNodes.length)top.append(n('span','players-profile-separator','·'));top.append(n('span','players-meta',String(v)));}
     info.append(top);const mins=num(player.minutes_played),hours=num(player.hours_played),playtime=mins!=null?Math.floor(mins/60)+'h '+(mins%60)+'m':hours!=null?fmt(hours)+'h':'—';
     const summary=player.mctsSummary;
@@ -768,7 +772,8 @@
     if(rank.icon){const img=n('img');img.src=rank.icon;img.alt='';identity.append(img);}identity.append(n('strong','',player.mctsSummary&&player.kbm_tier==null?privateQueueName({queue_id:486}):rank.name));if(num(player.kbm_points)>0||(player.mctsSummary&&player.kbm_points===0))identity.append(n('span','players-meta',fmt(player.kbm_points)+' TP'));identity.append(n('span','players-meta',player.mctsSummary&&player.kbm_tier!=null?privateQueueName({queue_id:486}):player.mctsSummary?.label??tr('generated.players.season','Season')+' '+fmt(player.kbm_season)));top.append(identity,details);ranked.append(top);
     const rankedTotals=player.mctsSummary?.ranked;
     if(rankedTotals&&player.kbm_tier==null)identity.append(n('span','players-meta',tr('generated.players.latestRank','Rank tier')+' —'));
-    if(player.mctsSummary&&player.kbm_tier!=null)profileStats(details,[
+    const hasStandingDetails=[player.kbm_rank,player.kbm_peak_tier,player.kbm_dodges].some(value=>value!=null);
+    if(player.mctsSummary&&player.kbm_tier!=null&&hasStandingDetails)profileStats(details,[
       [tr('generated.players.rank','Rank'),player.kbm_rank>0?'#'+fmt(player.kbm_tier===26&&player.kbm_rank>100?player.kbm_rank-100:player.kbm_rank):'—'],
       [tr('generated.players.highestRank','Highest rank'),profileRank(player.kbm_peak_tier,null).name],
       [tr('generated.players.dodged','Dodged'),fmt(player.kbm_dodges)]
@@ -780,7 +785,12 @@
       [tr('common.metrics.kda','KDA'),rankedTotals.kda?.toFixed(2)]
     ]);
     else profileStats(details,[[tr('generated.players.rank','Rank'),num(player.kbm_rank)>0?'#'+fmt(num(player.kbm_tier)===26&&num(player.kbm_rank)>100?num(player.kbm_rank)-100:player.kbm_rank):'—'],[tr('generated.players.prev','Prev'),num(player.kbm_prev_rank)>0?'#'+fmt(player.kbm_prev_rank):'—'],[tr('generated.players.trend','Trend'),fmt(player.kbm_trend)],[tr('common.metrics.deserted','Deserted'),fmt(player.kbm_leaves)]]);
-    const wins=num(player.kbm_wins),losses=num(player.kbm_losses),matches=wins!=null&&losses!=null?wins+losses:null,record=n('dl','players-ranked-record');for(const [label,value] of [[tr('generated.players.wins','Wins'),fmt(wins)],[tr('generated.players.losses','Losses'),fmt(losses)],[tr('common.metrics.winRate','Win rate'),rate(matches>0?wins/matches*100:null)]]){const pair=n('div');pair.append(n('dt','players-meta',label),n('dd','',value));record.append(pair);}ranked.append(record);
+    // The league reply may carry only a tier. Keep the existing ranked
+    // counters visible with their own scope and never mix two records.
+    const scoped=rankedTotals&&(player.kbm_wins==null||player.kbm_losses==null);
+    const wins=num(scoped?rankedTotals.wins:player.kbm_wins),losses=num(scoped?rankedTotals.losses:player.kbm_losses);
+    if(scoped&&player.kbm_tier!=null&&wins!=null&&losses!=null)ranked.append(n('div','players-meta',player.mctsSummary.label+' · '+privateQueueName({queue_id:486})));
+    const matches=wins!=null&&losses!=null?wins+losses:null,record=n('dl','players-ranked-record');for(const [label,value] of [[tr('generated.players.wins','Wins'),fmt(wins)],[tr('generated.players.losses','Losses'),fmt(losses)],[tr('common.metrics.winRate','Win rate'),rate(matches>0?wins/matches*100:null)]]){const pair=n('div');pair.append(n('dt','players-meta',label),n('dd','',value));record.append(pair);}ranked.append(record);
     const ratings=Array.isArray(raw.queueRatings)?raw.queueRatings:[],rating=ratings.find(row=>Number(row.queue_id)===486),glicko=n('div','players-profile-glicko');glicko.setAttribute('aria-label',ui('generated.players.glicko2Rating','Glicko rating'));
     if(rating){const title=n('div','players-glicko-title');title.append(n('strong','',fmt(rating.mu)),n('span','players-meta',tr('generated.players.glicko2Rating','Glicko rating')));glicko.append(title);const values=n('dl','players-glicko-grid');for(const [label,value] of [[tr('generated.players.deviation','Deviation'),fmt(rating.phi)],[tr('generated.players.volatility','Volatility'),num(rating.volatility)!=null?Number(rating.volatility).toFixed(4):'—']]){const pair=n('div');pair.append(n('dt','players-meta',label),n('dd','',value));values.append(pair);}glicko.append(values);const results=n('dl','players-ranked-record');for(const [label,value] of [[tr('generated.players.wins','Wins'),fmt(rating.wins)],[tr('generated.players.losses','Losses'),fmt(rating.losses)],[tr('common.metrics.winRate','Win rate'),rate(recordWinRate(rating.wins,rating.matches_played,null))]]){const pair=n('div');pair.append(n('dt','players-meta',label),n('dd','',value));results.append(pair);}glicko.append(results);}
     else if(player.mctsSummary){
@@ -1340,7 +1350,7 @@
       const played=entries.filter(row=>!row.dodged&&row.stats_kept!==false);
       const totals=previewTotals(played),ranked=previewTotals(played.filter(row=>row.queue_id===486));
       const champions=played.length&&played.every(row=>positive(row.champion_id))?new Set(played.map(row=>row.champion_resolved_id||row.champion_id)).size:null;
-      const snapshot={...player,wins:totals.wins,losses:totals.losses,kbm_wins:player.kbm_tier!=null?player.kbm_wins:ranked.wins,kbm_losses:player.kbm_tier!=null?player.kbm_losses:ranked.losses,
+      const snapshot={...player,wins:totals.wins,losses:totals.losses,
         mctsSummary:{label,totals,ranked,champions,recent:recentTotals,seconds:career?(player.played_seconds??player.champion_played_seconds):totals.total('duration_seconds'),dodges:!career&&entries.length?entries.filter(row=>row.dodged).length:null}};
       const card=profileAccount(snapshot);
       if(account)account.replaceWith(card);else left.append(card);

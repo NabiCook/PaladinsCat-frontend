@@ -980,6 +980,8 @@ test('live overview keeps current and peak tiers distinct from career and exclud
   const page = app.page('player-' + PID + '-overview');
   const card = queryOne(page,'.players-profile-account');
   assert.match(card.textContent,/North America/);
+  assert.match(card.textContent,/Platinum II/);
+  assert.match(card.textContent,/92 TP/);
   assert.match(card.textContent,/Steam · Epic Games/);
   assert.deepEqual(valuesOf(card).slice(0,4),['8','2','4','5.00']);
   const rank = queryOne(page,'.players-profile-ranked');
@@ -1029,6 +1031,27 @@ test('champion last observed and mastery use the corresponding queue without sum
     assert.ok(row.textContent.includes('12345'));
   }
   assert.ok(!page.textContent.includes('24690'));
+});
+
+test('a league tier alone preserves the ranked queue record without creating TP or mixing seasons',async()=>{
+  const career={player_id:Number(PID),champion_stats:[
+    {champion_id:2479,queue_id:424,wins:50,losses:60,kills:12,deaths:13,assists:5},
+    {champion_id:2479,queue_id:486,wins:9,losses:1,kills:7,deaths:3,assists:4}
+  ]};
+  for(const [tier,expected] of [[0,'Unranked'],[12,'Gold IV'],[21,'Diamond V'],[27,'Grandmaster']]){
+    const profile=markedProfile();
+    Object.assign(profile.player,{kbm_tier:tier,kbm_losses:55});
+    const {app}=previewSpa({[previewBase]:profile,[previewHistory]:previewRows,[previewCareer]:career});
+    app.navigate(previewBase);
+    await settle(8);
+    const page=app.page('player-'+PID+'-overview'),rank=queryOne(page,'.players-profile-ranked');
+    assert.ok(queryOne(page,'.players-profile-account-top').textContent.includes(expected));
+    assert.ok(rank.textContent.includes(expected));
+    assert.match(rank.textContent,/Career · Ranked Siege/);
+    assert.doesNotMatch(rank.textContent,/ TP/);
+    assert.deepEqual(valuesOf(queryOne(rank,'.players-ranked-record')),['9','1','90%']);
+    assert.deepEqual(valuesOf(queryOne(rank,'.players-ranked-details')),['7','3','4','3.00']);
+  }
 });
 
 test('the website keeps zero TP distinct from an absent tier and limits the mastery label only', async () => {
