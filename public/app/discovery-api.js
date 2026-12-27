@@ -33,6 +33,15 @@
     const caller = options?.signal !== undefined ? options.signal : request ? input.signal : null;
     const deadline = AbortSignal.timeout(caller ? 180000 : 30000);
     const signal = caller ? AbortSignal.any([caller, deadline]) : deadline;
+    // A preference keeps the old history URL and a single request on servers
+    // that only know the original projection. Never forward it cross-origin.
+    if (/^\/api\/players\/[1-9]\d*\/matches$/.test(new URL(destination).pathname) &&
+        original.searchParams.get('source') === 'mcts' && original.searchParams.get('live') === '1' &&
+        (options?.method || (request ? input.method : 'GET')).toUpperCase() === 'GET') {
+      const headers = new Headers(options?.headers ?? (request ? input.headers : undefined));
+      if (!headers.has('Prefer')) headers.set('Prefer', 'include-event-stats');
+      return originalFetch(target, { ...options, headers, signal });
+    }
     return originalFetch(target, { ...options, signal });
   }
 

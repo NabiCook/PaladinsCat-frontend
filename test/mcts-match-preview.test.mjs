@@ -242,8 +242,8 @@ test('live snapshots restore native levels, platform and mastery only for the ma
   }
   const player=src.players[1];
   player.profile_snapshot={source:'mcts',player_id:player.player_id,champion_id:player.champion_id,
-    level:338,region:'Europe',platform:'Steam',mastery_level:72,mastery_xp:47512345,
-    kbm_tier:26,kbm_rank:87,kbm_points:0,cheater:true,verified:true,extra:'excluded'};
+    level:338,region:'Europe',platform:'Steam',avatar:'24177',mastery_level:72,mastery_xp:47512345,
+    kbm_tier:26,kbm_rank:87,kbm_points:0,kbm_peak_tier:27,kbm_dodges:3,cheater:true,verified:true,extra:'excluded'};
   player.damage_bot=7;player.in_hand_damage=60;
   const response=normalizeDetail(src,Number(id)),row=response.matches[0].players[1];
   assert.equal(row.profile_snapshot.level,338);
@@ -257,6 +257,9 @@ test('live snapshots restore native levels, platform and mastery only for the ma
   assert.match(rendered[0],/338/);
   assert.match(rendered[0],/Platform_Steam/);
   assert.ok(host.querySelector('.match-matchup').byText('47512345'));
+  assert.ok(host.querySelector('.match-matchup').querySelectorAll('img').some(image=>image.src==='/player-avatars/24177.png' || image.getAttribute('src')==='/player-avatars/24177.png'));
+  assert.ok(host.querySelector('.match-matchup').byText('Grandmaster'));
+  assert.ok(host.querySelector('.match-matchup').byText('Dodged'));
   assert.ok(host.querySelector('.match-statistics').byText('Bot damage'));
   player.profile_snapshot.champion_id+=1;
   assert.throws(()=>normalizeDetail(src,Number(id)),/snapshot/);
@@ -272,8 +275,9 @@ test('verified rates use match duration for every player and preserve missing co
   const response = matchData(), item = response.matches[0];
   item.match.duration_seconds = 120;
   item.fact.match = structuredClone(item.match);
-  Object.assign(item.players[0], { time_in_match: 60, kills_bot: 2, killing_spree_max: 7, multi_kill_max: 3 });
+  Object.assign(item.players[0], { time_in_match: 60, kills_bot: 2, killing_spree_max: 7, multi_kill_max: 3, level:12,mastery_level:21,healing_self:84 });
   item.players[1].time_in_match = 0;
+  item.players[1].healing_self = 0;
   Object.assign(item.players[2], { kills: 8, deaths: 2, assists: 5, kda: 99 });
   item.fact.players = structuredClone(item.players);
   const { host } = await visit({ response, identity: { id: 3, linked_player_id: 42 } });
@@ -286,6 +290,11 @@ test('verified rates use match duration for every player and preserve missing co
   const stat = (idx, name) => cards[idx].all().find(n => n.children[0]?.textContent === name)?.children[1].textContent;
   assert.equal(stat(1, 'KDA'), '—');
   assert.equal(stat(2, 'KDA'), '5.25');
+  assert.equal(stat(0, 'Match level'),'12');
+  assert.equal(stat(0, 'Mastery at match'),'21');
+  assert.equal(stat(0, 'SHPM'),'42');
+  assert.equal(stat(1, 'SHPM'),'0');
+  assert.equal(stat(2, 'SHPM'),'—');
   assert.equal(item.fact.players[2].kda, 99);
   assert.equal(stat(0, 'DPM'), '50');
   assert.equal(stat(1, 'DPM'), '50');

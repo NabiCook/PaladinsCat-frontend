@@ -75,6 +75,7 @@
         damage_per_minute: player.damage_per_minute ?? perMinute(player.damage_done_physical),
         mitigation_per_minute: player.mitigation_per_minute ?? perMinute(player.damage_mitigated),
         healing_per_minute: player.healing_per_minute ?? perMinute(player.healing),
+        self_healing_per_minute: player.self_healing_per_minute ?? perMinute(player.healing_self),
       };
     });
     return {...prepared, players};
@@ -186,6 +187,9 @@
       ['multi_kill_max', 'discovery.match.maxMultiKill', 'Highest multikill'],
       ['time_in_match','discovery.match.playedSeconds','Time played (s)'],
       ['skin_id','discovery.match.skinId','Skin ID'],
+      ['level','discovery.match.matchLevel','Match level'],
+      ['mastery_level','discovery.match.matchMastery','Mastery at match'],
+      ['self_healing_per_minute','common.metrics.shpm','SHPM'],
     ].filter(([field]) => players.some(p => p[field] != null)) : [];
     function values(player) {
       const damage = computeDamageStats(player);
@@ -202,7 +206,10 @@
     const statistics=panel(t('generated.matches.playerMetrics','Match statistics'));statistics.classList.add('match-detail-section','match-statistics');
     const groups=[{key:'discovery.match.totalMetrics',fallback:'Total metrics',indices:[0,1,4,5,6,8,10,12,13,15,17,18]},{key:'discovery.match.perMinuteMetrics',fallback:'Per-minute metrics',indices:[0,2,3,7,9,11,14,16]}];
     if (mctsPreview(detail)) {
-      for (const [, key, fallback] of extra) groups[0].indices.push(columns.push([key, fallback]) - 1);
+      for (const [field,key,fallback] of extra) {
+        const group=field.endsWith('_per_minute')?groups[1]:groups[0];
+        group.indices.push(columns.push([key,fallback])-1);
+      }
       // Leave unavailable metrics out of both layouts, while retaining real zeros.
       const observed = players.map(values);
       for (const group of groups) {
@@ -225,12 +232,23 @@
         if(value==null||value==='')return;
         const row=node('div','match-record'),title=node('span','discovery-copy');
         label(title,key,fallback);
-        row.append(title,node('strong','',value));card.append(row);
+        const field=node('strong');field.append(value);row.append(title,field);card.append(row);
       };
+      // Use the same local avatar route as the profile, with the champion
+      // portrait kept in its original matchup slot.
+      if(/^[1-9]\d{0,9}$/.test(snapshot.avatar)){
+        const portrait=node('img');
+        portrait.width=24;portrait.height=24;portrait.loading='lazy';portrait.alt='';
+        portrait.addEventListener('error',()=>{portrait.src='/images/icons/Avatar_Default_Icon.avif';},{once:true});
+        portrait.src='/player-avatars/'+snapshot.avatar+'.png';
+        add('generated.players.avatar','Avatar',portrait);
+      }
       add('generated.players.region','Region',profile.region);
       add('generated.players.platform','Platform',profile.platform);
       if(snapshot.mastery_level!=null)add('generated.players.mastery','Mastery',fmt(snapshot.mastery_level));
       if(snapshot.mastery_xp!=null)add('discovery.players.championXp','Champion XP',fmt(snapshot.mastery_xp));
+      if(snapshot.kbm_peak_tier!=null)add('generated.players.highestRank','Highest rank',rankValue({}, {kbmTier:snapshot.kbm_peak_tier}));
+      if(snapshot.kbm_dodges!=null)add('generated.players.dodged','Dodged',fmt(snapshot.kbm_dodges));
       if(profile.rankedWins!=null&&profile.rankedLosses!=null)add('common.playerChampions.winsLosses','Wins / losses',fmt(profile.rankedWins)+' / '+fmt(profile.rankedLosses));
     }
     function record(labelKey,fallback,wins,losses,elo,eloKey){const row=node('div','match-record'),title=node('span','discovery-copy');label(title,labelKey,fallback);const value=wins!=null&&losses!=null?fmt(wins)+' / '+fmt(losses):'—';row.append(title,node('strong','',value));const rateValue=wins!=null&&losses!=null&&Number(wins)+Number(losses)>0?Number(wins)/(Number(wins)+Number(losses))*100:null;const bar=node('span','match-record-bar'),fill=node('span','match-record-fill');fill.style.width=(rateValue==null?50:Math.max(0,Math.min(100,rateValue)))+'%';bar.setAttribute('aria-hidden','true');bar.append(fill);row.append(bar,node('span','discovery-copy',rate(rateValue)));const eloLabel=node('span','discovery-copy');label(eloLabel,eloKey,'Elo');row.append(eloLabel,node('strong','',fmt(elo)));return row;}

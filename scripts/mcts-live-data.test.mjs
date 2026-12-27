@@ -219,7 +219,7 @@ test("actual website validator accepts the marked full mirror with two masked sl
   assert.equal(players[0].damage_structure, 24);
   assert.equal(players[0].objective_assists, null);
   assert.equal(players[0].healing, 0);
-  assert.doesNotMatch(JSON.stringify(body), /access|private_player_id|secret/);
+  assert.doesNotMatch(JSON.stringify(body), /access|private_player_id|secret|profile_snapshot/);
   const profile = (await get("/players/" + id)).body;
   assert.equal(profile.match_metrics[0].damage, 45321);
   assert.equal(profile.player.avatar_id, 25021);
@@ -335,13 +335,17 @@ test("the public dashboard uses session-backed live reads and preserves the gran
   const paths = [];
   const get = async path => {
     paths.push(path);
-    assert.match(path, /\?source=mcts&live=1(?:&limit=50&offset=0)?$/);
+    if (path.startsWith(profile + "/matches?")) {
+      assert.match(path, /\?source=mcts&live=1(?:&limit=50&offset=0)?&labels=1$/);
+    } else {
+      assert.match(path, /\?source=mcts&live=1$/);
+    }
     return responses[path.split("?")[0]];
   };
   const read = path => websiteRead(get, path, archive);
   assert.equal(archive.mctsProfile(await read(profile), id).name, "public");
   assert.equal((await read(profile+"/matches?limit=50&offset=0")).length, 1);
-  assert.equal(paths.at(-1), profile+"/matches?source=mcts&live=1&limit=50&offset=0");
+  assert.equal(paths.at(-1), profile+"/matches?source=mcts&live=1&limit=50&offset=0&labels=1");
   const career = await read(profile+"/mcts-profile");
   assert.deepEqual(career.champion_stats.map(r => [r.queue_id, r.kda]), [[424,2.6],[486,2.6]]);
   assert.deepEqual((await read(profile+"/loadouts")).loadouts, []);

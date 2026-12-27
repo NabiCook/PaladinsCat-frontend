@@ -914,6 +914,7 @@ async function namedRoster(runtime, players) {
     const name = names.get(row.player_id);
     if (name) return { ...row, player_name: name };
     const masked = { ...row, player_id: 0, player_name: "Private", private_slot: row.roster_slot, party_id: null };
+    delete masked.profile_snapshot;
     for (const key of ["cards", "talents", "items"]) {
       masked[key] = row[key]?.map(item => ({ ...item, player_id: 0 }));
     }
@@ -960,6 +961,16 @@ function projectMatch(result, matchId, verifiedNames = false) {
   const gap = scoreboardGap(envelope, matchId, native);
   if (gap) return { failure: matchUnprojectable(gap) };
   try {
+    // Legacy captures can include an untyped profile blob even on a masked
+    // slot. Discard it here, before the strict native snapshot validator.
+    if (!native) {
+      envelope = { ...envelope, players: envelope.players.map(row => {
+        if (row.player_id !== 0 || row.profile_snapshot == null) return row;
+        const copy = { ...row };
+        delete copy.profile_snapshot;
+        return copy;
+      }) };
+    }
     const body = normalizeDetail(envelope, matchId, { pendingNames: native });
     return { body, native: native ? envelope : null };
   } catch (error) {

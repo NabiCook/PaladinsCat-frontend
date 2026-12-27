@@ -43,6 +43,8 @@
     for (const key of ['total_xp','champion_xp','battle_pass_xp','champion_played_seconds','clan_points','clan_level','played_seconds','kbm_tier','kbm_peak_tier','kbm_rank','kbm_points','kbm_wins','kbm_losses','kbm_dodges','kbm_recommended_tier','kbm_region_id','kbm_prev_rank','kbm_matches_in_tier']) {
       if (nonNegativeInteger(player[key]) && (!['kbm_tier','kbm_peak_tier','kbm_recommended_tier'].includes(key) || player[key] <= 27)) identity[key] = player[key];
     }
+    if (nonNegativeInteger(player.profile_points) && player.profile_points < 0xffffffff) identity.profile_points = player.profile_points;
+    if (nonNegativeInteger(player.map_name_msg_id) && player.map_name_msg_id > 0 && player.map_name_msg_id < 0xffffffff) identity.map_name_msg_id = player.map_name_msg_id;
     if (Number.isSafeInteger(player.kbm_trend) && player.kbm_trend >= -2147483648 && player.kbm_trend <= 2147483647) identity.kbm_trend = player.kbm_trend;
     if (typeof player.dnd === 'boolean') identity.dnd = player.dnd;
     if (typeof player.streaming === 'boolean') identity.streaming = player.streaming;
@@ -55,7 +57,7 @@
     'source', 'authoritative', 'stats_eligible', 'player_id', 'match_id',
     'entry_datetime', 'queue_id', 'duration_seconds', 'champion_id',
     'champion_name', 'task_force', 'win_status', 'dodged', 'kills', 'deaths',
-    'assists', 'damage_done', 'healing', 'gold_earned', 'map', 'region', 'stats_kept',
+    'assists', 'damage_done', 'healing', 'gold_earned', 'map', 'region', 'stats_kept', 'event_stats',
   ]);
   const nonNegativeInteger = value => Number.isSafeInteger(value) && value >= 0;
   /** Structural JSON equality that ignores object key order (the backend
@@ -112,6 +114,13 @@
       if (typeof item.dodged !== 'boolean') throw new Error('MCTS history dodged flag missing');
       for (const field of ['duration_seconds', 'champion_id', 'kills', 'deaths', 'assists', 'damage_done', 'healing', 'gold_earned']) {
         if (item[field] != null && !nonNegativeInteger(item[field])) throw new Error('MCTS history stat invalid');
+      }
+      if (item.event_stats !== undefined) {
+        const stats = item.event_stats;
+        if (item.dodged || !stats || typeof stats !== 'object' || Array.isArray(stats) ||
+            !Object.keys(stats).length || Object.entries(stats).some(([key, value]) =>
+              !['level','kills_gold_fury','kills_fire_giant','kills_wild_juggernaut','kills_bull_king'].includes(key) ||
+              !nonNegativeInteger(value) || value >= 0xffffffff)) throw new Error('Invalid MCTS event stats');
       }
       if (item.stats_kept != null && typeof item.stats_kept !== 'boolean') throw new Error('Invalid stats flag');
       for (const field of ['map','region']) {

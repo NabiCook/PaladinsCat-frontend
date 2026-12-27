@@ -17,6 +17,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
+import { MCTS_CAREER_ROW_FIELDS } from '../public/app/discovery-mcts-data.mjs';
 import { getQueueLabel } from '../lib/queue-labels.ts';
 import { TIER_NAMES, getRankIconPath, resolveEffectiveTier } from '../lib/tier-utils.ts';
 import fs from 'node:fs';
@@ -241,7 +242,7 @@ function loadSpa(files = ALL_MODULES) {
   const app = makeApp(doc);
   const ctl = { fetch: null, statusCalls: 0, historyCalls: [], fetchCalls: [] };
   const sandbox = {
-    console, Node, URL, URLSearchParams, AbortSignal, AbortController, setTimeout, clearTimeout, setInterval, clearInterval,
+    console, Node, URL, URLSearchParams, Headers, AbortSignal, AbortController, setTimeout, clearTimeout, setInterval, clearInterval,
     Intl, CustomEvent: globalThis.CustomEvent || class { constructor(type, options) { this.type = type; this.detail = options && options.detail; } },
     document: doc,
     location: { href: ORIGIN + '/', origin: ORIGIN, pathname: '/', search: '', hash: '' },
@@ -989,7 +990,7 @@ test('MCTS reuses the account, ranked and trend components, with exact queue tot
 test('live overview keeps current and peak tiers distinct from career and excludes custom results from totals', async () => {
   const profile = markedProfile();
   Object.assign(profile.player, { region: 'North America', platform: 'Steam · Epic Games',
-    total_xp: 204414585, kbm_tier: 19, kbm_peak_tier: 25, kbm_points: 92,
+    total_xp: 204414585, profile_points:0, map_name_msg_id:101, kbm_tier: 19, kbm_peak_tier: 25, kbm_points: 92,
     kbm_wins: 453, kbm_losses: 443, kbm_rank: 141, kbm_dodges: 4,
     kbm_prev_rank: 137, kbm_trend: -12, kbm_matches_in_tier: 28, kbm_region_id: 2,
     kbm_last_played: '2025-02-02T18:00:00Z', kbm_recommended_tier: 21 });
@@ -1006,6 +1007,8 @@ test('live overview keeps current and peak tiers distinct from career and exclud
   assert.match(card.textContent,/North America/);
   assert.match(card.textContent,/Platinum II/);
   assert.match(card.textContent,/92 TP/);
+  assert.match(card.textContent,/Profile points0/);
+  assert.match(card.textContent,/Map message ID101/);
   assert.match(card.textContent,/Steam · Epic Games/);
   assert.deepEqual(valuesOf(card).slice(0,4),['8','2','4','5.00']);
   const rank = queryOne(page,'.players-profile-ranked');
@@ -1041,6 +1044,24 @@ test('MCTS uses the same Master and Grandmaster leaderboard boundaries as tier-u
     const recent=valuesOf(queryOne(page,'.players-profile-glicko'));
     assert.deepEqual(recent.slice(-2),[(9*60/1420).toFixed(2),(28*60/1420).toFixed(2)]);
   }
+});
+
+test('career supplies the latest owned activity without history or a ranked-date fallback',async()=>{
+  const p=markedProfile();
+  p.player.verified=true;
+  p.player.kbm_last_played='2025-01-01T00:00:00Z';
+  const at='2026-11-23T00:00:00Z';
+  const career={player_id:Number(PID),champion_stats:[{champion_id:2479,queue_id:424,wins:0,losses:1,kills:0,deaths:1,assists:0}],
+    matches:[{champion_id:2479,queue_id:424,entry_datetime:at},
+      {champion_id:2479,queue_id:424,entry_datetime:'2026-02-01T00:00:00Z'},
+      {champion_id:2479,queue_id:999,entry_datetime:'2026-12-01T00:00:00Z'}]};
+  const {app}=previewSpa({[previewBase]:p,[previewCareer]:career});
+  app.navigate(previewBase);
+  await settle(8);
+  const page=app.page('player-'+PID+'-overview');
+  assert.ok(queryOne(page,'.players-profile-account').textContent.includes(String(new Date(at))));
+  assert.match(queryOne(page,'.players-profile-account').textContent,/Verified in game/);
+  assert.deepEqual(app.requests.map(r=>r.input),[previewBase,previewCareer]);
 });
 
 test('champion last observed and mastery use the corresponding queue without summing XP twice',async()=>{
@@ -1220,8 +1241,27 @@ test('detail metrics require matching owner, match, team, champion, queue and du
   assert.deepEqual(valuesOf(trend, 'td'), ['0', '1']);
 });
 
+test('the event preference is limited to live history and preserves request count and headers',async()=>{
+  const {sandbox,ctl}=loadSpa();
+  const seen=[];
+  ctl.fetch=async (url,options)=>{seen.push([url,new Headers(options.headers)]);return statusResponse({});};
+  const history='/api'+previewBase+'/matches?source=mcts&live=1&labels=1';
+  for(const url of [history,'/api'+previewBase+'/matches?source=mcts','/api'+previewBase+'?source=mcts&live=1','https://example.com'+history]){
+    await sandbox.fetch(url,{headers:{Accept:'application/json'}});
+  }
+  assert.equal(seen.length,4);
+  assert.equal(seen[0][1].get('accept'),'application/json');
+  assert.deepEqual(seen.map(([,h])=>h.get('prefer')),['include-event-stats',null,null,null]);
+  const check=fields=>sandbox.DiscoveryArchive.mctsHistory([historyEntry(1,fields)],PID);
+  for(const event_stats of [{},{level:-1},{level:4294967295},{level:'2'},{player_id:9},{kills_gold_fury:1.2}]){
+    assert.throws(()=>check({event_stats}),/event stats/);
+  }
+  assert.throws(()=>check({event_stats:{level:1},dodged:true}),/event stats/);
+});
+
 test('native charts and history keep real links, missing stats and explicit older paging', async () => {
-  const rows = [...previewRows, historyEntry(77, { queue_id: 9898, dodged: true, duration_seconds: null, assists: null }), historyEntry(78, { win_status: null })];
+  const rows = [...previewRows, historyEntry(77, { queue_id: 9898, dodged: true, duration_seconds: null, assists: null }), historyEntry(78, { win_status: null, region: 'Australia',
+    event_stats:{level:12,kills_gold_fury:0,kills_fire_giant:1,kills_wild_juggernaut:2,kills_bull_king:3} })];
   const { app } = previewSpa({ [previewHistory]: rows, [previewMatches]: rows, ['/archive' + previewMatches]: [historyEntry(70, { queue_id: 480 })] });
   app.navigate('/stats/player/' + PID + '/charts');
   await settle(8);
@@ -1238,6 +1278,10 @@ test('native charts and history keep real links, missing stats and explicit olde
   const history = app.page('player-' + PID + '-matches');
   assert.match(history.textContent, /Dodged/);
   assert.match(history.textContent, /Queue #9898/);
+  assert.match(history.textContent, / · Australia/);
+  for(const value of ['Match level 12','kills_gold_fury 0','kills_fire_giant 1','kills_wild_juggernaut 2','kills_bull_king 3']){
+    assert.equal(history.textContent.split(value).length-1,2,value);
+  }
   assert.match(history.textContent, /Khan/);
   assert.equal(queryAll(history, '.players-profile-mobile-match').length, 4);
   assert.deepEqual(app.requests.map(request => request.input), [previewBase, previewHistory, previewBase, previewMatches]);
@@ -1262,9 +1306,33 @@ test('public career uses the production queue labels and retains unknown queue i
   assert.deepEqual(queues,ids.map(id=>getQueueLabel(id)).sort());
 });
 
+test('every career counter and queue descriptor survives the exact champion and queue join',async()=>{
+  const fields=MCTS_CAREER_ROW_FIELDS.filter(k=>!['champion_id','champion_resolved_id','queue_id','champion_name'].includes(k));
+  assert.equal(fields.length,33);
+  const extras=fields.filter(k=>!['wins','losses','kills','deaths','assists'].includes(k));
+  const descriptors=['name_msg_id','desc_msg_id','queue_type_value_id','ranking_type_id','sort_order','ui_hint_value_id'];
+  const zeros=names=>Object.fromEntries(names.map(k=>[k,0]));
+  const career={player_id:Number(PID),champion_stats:[{...zeros(fields),wins:1,champion_id:2479,queue_id:424}],
+    queues:[{...zeros(descriptors),queue_id:424},{queue_id:486,sort_order:9}],
+    matches:[{champion_id:2479,queue_id:424,match_id:321,map_instance_id:765,entry_datetime:'2026-01-01T00:00:00Z'},
+      {champion_id:2479,queue_id:486,match_id:322,map_instance_id:888,entry_datetime:'2026-02-01T00:00:00Z'}]};
+  const {app}=previewSpa({[previewCareer]:career});
+  app.navigate(previewBase+'/champions');
+  await settle(8);
+  const page=app.page('player-'+PID+'-champions');
+  const detail=queryOne(queryOne(page,'.players-champion-table'),'details');
+  detail.open=true;
+  detail.dispatchEvent({type:'toggle'});
+  const shown=queryAll(page,'.players-champion-detail-row').find(row=>!row.hidden);
+  for(const key of [...extras,...descriptors])assert.ok(shown.textContent.includes(key+' 0'),key);
+  assert.match(shown.textContent,/map_instance_id 765/);
+  assert.doesNotMatch(shown.textContent,/map_instance_id 888|sort_order 9/);
+  assert.ok(queryAll(shown,'a').some(a=>a.href==='/matches/321?player='+PID));
+});
+
 test('career sorts filtered champion totals from raw counters and splits individual queues on request', async () => {
   const career = { player_id: Number(PID), champion_stats: [
-    { champion_id: 2479, queue_id: 424, wins: 7, losses: 3, kills: 40, deaths: 30, assists: 60, kills_double: 4, kills_first_blood: 0, kills_fire_giant: 17, kills_wild_juggernaut: 4294967295, kda: 99, win_rate: 0.01 },
+    { champion_id: 2479, queue_id: 424, wins: 7, losses: 3, kills: 40, deaths: 30, assists: 60, kills_double: 4, spree_godlike:0, kills_first_blood: 0, kills_fire_giant: 17, kills_wild_juggernaut: 4294967295, kda: 99, win_rate: 0.01 },
     { champion_id: 2479, queue_id: 486, wins: 0, losses: 2, kills: 0, deaths: 10, assists: 20, kills_double: 0, kills_first_blood: 0 },
     { champion_id: 2056, queue_id: 428, wins: 5, losses: 0, kills: null, deaths: 0, assists: 12, kills_double: null, kills_first_blood: 0 },
   ] };
@@ -1288,6 +1356,10 @@ test('career sorts filtered champion totals from raw counters and splits individ
   const expanded = () => queryAll(page, '.players-champion-detail-row').find(row => !row.hidden);
   assert.match(expanded().textContent, /Double kills 4/);
   assert.match(expanded().textContent, /MCTS · Casual Siegekills_fire_giant 17/);
+  assert.match(expanded().textContent, /kills_first_blood 0/);
+  assert.match(expanded().textContent, /spree_godlike 0/);
+  assert.match(expanded().textContent, /kills_double 4/);
+  assert.doesNotMatch(expanded().textContent, /spree_divine/);
   assert.doesNotMatch(expanded().textContent, /4294967295|kills_wild_juggernaut/);
   assert.doesNotMatch(expanded().textContent, /First blood/);
   assert.match(expanded().textContent, /Casual SiegeWins \/ losses 7 \/ 3Win rate 70%K \/ D \/ A 40 \/ 30 \/ 60KDA 2\.33/);
