@@ -79,20 +79,28 @@ export function aggregateCapture(file, id) {
 
 // Public Tempest match prop. Already-decoded item levels here are 1-based.
 // The wrapper outputs 0-based shop tiers, but keeps card levels as points.
-export function tempestCapture(file, id) {
-  const m = read(file);
-  if (publicId(m.matchId, 7) !== id || m.partial !== false || m.playersPerSide !== 5) throw new Error("Wrong match");
+export function tempestScores(m) {
   const winner = m.winningTaskForce;
   const scores = [integer(m.side1Score), integer(m.side2Score)];
   if ([424,486].includes(m.queueId) && m.surrendered === false) {
     const high = Math.max(...scores);
     if (![1,2].includes(winner) || high < 1 || high > 4) throw new Error("Ambiguous Siege score");
-    if (high < 4) {
+    // A completed sweep still encodes its margin on either side.
+    // refs: hirez-relay-rust/src/mcts_match.rs, Tempest match score controls
+    if (Math.min(...scores) === 0) {
       scores[winner - 1] = 4;
       scores[2 - winner] = 4 - high;
     }
     if (scores[winner - 1] !== 4 || scores[2 - winner] >= 4) throw new Error("Inconsistent Siege score");
   }
+  return scores;
+}
+
+export function tempestCapture(file, id) {
+  const m = read(file);
+  if (publicId(m.matchId, 7) !== id || m.partial !== false || m.playersPerSide !== 5) throw new Error("Wrong match");
+  const winner = m.winningTaskForce;
+  const scores = tempestScores(m);
   const match = { match_id: id, queue_id: m.queueId, queue_name: m.queueName, map: m.mapName,
     region: m.siteName, duration_seconds: m.durationSeconds, entry_datetime: utc(m.endedAt),
     team1_score: scores[0], team2_score: scores[1], winning_task_force: winner, surrendered: m.surrendered };

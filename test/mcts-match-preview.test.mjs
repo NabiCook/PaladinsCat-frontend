@@ -137,7 +137,7 @@ test('MCTS full detail keeps both private slots, unknown metrics, zero and team 
   assert.doesNotMatch(rendered[0], /private-accounts|generated\.matches\.(win|defeat)|\/rank/);
   assert.match(left, /— \/ 0 \/ 5/); assert.match(left, /— \/ 0 \/ 25/);
   assert.match(left, /totalHealing">—/); assert.match(right, /totalHealing">0/);
-  assert.equal(host.querySelector('.match-builds'), undefined);
+  assert.equal(host.querySelectorAll('.match-build-row').length, 10);
   assert.equal(host.querySelector('.match-statistics'), undefined);
   assert.equal(host.byText('Tempest Stats'), undefined);
   assert.equal(host.byText('Load older match'), undefined);
@@ -180,7 +180,9 @@ test('detail uses verified access tiers, static descriptions, and no secondary r
   const response = matchData();
   response.access = { tier: 'guest' };
   const { host } = await visit({ response, identity: { id: 3, linked_player_id: 42 } });
-  assert.equal(host.querySelector('.match-builds'), undefined);
+  assert.equal(host.querySelectorAll('.match-build-row').length, 10);
+  assert.equal(host.querySelector('.match-statistics'), undefined);
+  assert.equal(host.querySelector('.match-matchup-card'), undefined);
 });
 
 test('MCTS verified private names stay match-only, tagged and distinct from unresolved identities', async () => {

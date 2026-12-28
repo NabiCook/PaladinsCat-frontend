@@ -1,5 +1,5 @@
 // rust-exception: rung 4. This browser module binds public Rust response fields to the existing dashboard renderer.
-import { createMctsProjection, checkMarkers, restricted, integer, utc } from "./discovery-mcts-data.mjs?v=1";
+import { createMctsProjection, matchItemReferences, checkMarkers, restricted, integer, utc } from "./discovery-mcts-data.mjs?v=1";
 
 // Keep the existing website session, resource grants and request cancellation.
 // Only these five public reads switch provider. All other routes keep their own contract.
@@ -18,11 +18,16 @@ function projection(withBuilds) {
   names ??= Promise.all([reference("/data/champion-data.json"), reference("/app/champion-titles.json")])
     .then(([catalogue, titles]) => new Map(Object.entries(titles.championIds).map(([slug, id]) => [Number(id), catalogue[slug]])))
     .catch(() => { names = null; return new Map(); });
-  if (withBuilds) builds ??= Promise.all(["card", "talent", "items"].map(key =>
-    reference("/data/paladins-" + key + "-reference.json").then(byId)))
-    .catch(() => { builds = null; return []; });
-  return Promise.all([names, withBuilds ? builds : []]).then(([champions, [cards, talents, items]]) =>
-    createMctsProjection({ champions, cards: cards ?? new Map(), talents: talents ?? new Map(), items: items ?? new Map() }));
+  if (withBuilds) builds ??= Promise.all([
+    reference("/data/paladins-card-reference.json").then(byId),
+    reference("/data/paladins-mcts-build-ids.json"),
+    reference("/data/paladins-talent-reference.json").then(byId),
+    Promise.all([reference("/data/paladins-items-reference.json"),
+      reference("/data/paladins-active-items.json").catch(() => null)])
+      .then(([historical, active]) => matchItemReferences(historical, active)),
+  ]).catch(() => { builds = null; return []; });
+  return Promise.all([names, withBuilds ? builds : []]).then(([champions, [cards, buildIds, talents, items]]) =>
+    createMctsProjection({ champions, buildIds, cards: cards ?? new Map(), talents: talents ?? new Map(), items: items ?? new Map() }));
 }
 
 // Only arena labels survive navigation within this document. A queue rotation

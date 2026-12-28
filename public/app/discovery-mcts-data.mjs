@@ -92,7 +92,30 @@ export function utc(value) {
   return new Date(value).toISOString().replace(".000Z", "Z");
 }
 
-export function createMctsProjection({champions, cards, talents, items}) {
+// Use the same current store IDs as lib/build-reference.ts. Retired
+// entries only supply names for IDs absent from the active roster.
+export function matchItemReferences(historical, active) {
+  const items = new Map(historical.map(row => [Number(row.id), row]));
+  for (const entry of active?.items ?? []) {
+    const id = positiveInteger(entry.fallbackId);
+    if (id && label(entry.name)) items.set(id, { id, name: entry.name });
+  }
+  return items;
+}
+
+export function createMctsProjection({champions, cards, talents, items, buildIds}) {
+  // The game item ID owns the fact. Some reference IDs name a different
+  // card in the same champion's catalog. Resolve the art and label only.
+  // refs: public/data/paladins-mcts-build-ids.json, docs/mcts-coverage.md
+  function equipmentReference(kind, table, id, championId) {
+    const binding = buildIds?.[kind]?.[id];
+    if (!binding) return referenceEntry(table, id, championId);
+    const [owner, referenceId] = binding;
+    if (owner !== championId) return null;
+    const entry = referenceEntry(table, referenceId, championId);
+    return entry?.championId === owner ? entry : null;
+  }
+
   /** First usable captured talent id: array entry first, scalar as the fallback. */
   function capturedTalentId(row) {
     if (Array.isArray(row.talents)) {
@@ -114,7 +137,7 @@ export function createMctsProjection({champions, cards, talents, items}) {
     const talentId = positiveInteger(capturedTalentId(row));
     if (!talentId) return null;
     const talent = { talent_id: talentId };
-    const entry = referenceEntry(talents, talentId, championId);
+    const entry = equipmentReference("talents", talents, talentId, championId);
     if (!entry) return talent;
     if (typeof entry.name === "string" && entry.name.length) talent.talent_name = entry.name;
     if (typeof entry.iconUrl === "string" && entry.iconUrl.length) talent.icon_url = entry.iconUrl;
@@ -138,7 +161,7 @@ export function createMctsProjection({champions, cards, talents, items}) {
       const mapped = {};
       if (cardId) mapped.card_id = cardId;
       if (level !== undefined && level !== null && Number.isFinite(Number(level))) mapped.card_level = Number(level);
-      const entry = cardId ? referenceEntry(cards, cardId, championId) : null;
+      const entry = cardId ? equipmentReference("cards", cards, cardId, championId) : null;
       if (entry && typeof entry.name === "string" && entry.name.length) mapped.card_name = entry.name;
       return mapped;
     });
@@ -364,6 +387,7 @@ export function createMctsProjection({champions, cards, talents, items}) {
       entry_datetime: h.entry_datetime == null ? null : utc(h.entry_datetime),
       is_ranked: h.queue_id === 486 ? true : [424,428,452,469].includes(h.queue_id) ? false : null,
       surrendered: typeof h.surrendered === "boolean" ? h.surrendered : null };
+    if (match.region && h.region_source === 'participant_majority') match.region_source = h.region_source;
     const parties = new Map();
     const players = envelope.players.map((row, index) => {
       checkMarkers(row);

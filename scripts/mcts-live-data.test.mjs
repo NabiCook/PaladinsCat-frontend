@@ -6,8 +6,8 @@ import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { createMctsRelayLaneServer } from "./mcts-relay-lane.mjs";
-import { normalizeLoadouts, normalizeCareer } from "./mcts-live-data.mjs";
-import { aggregateCapture, tempestCapture } from "./mcts-captures.mjs";
+import { normalizeLoadouts, normalizeCareer, factPlayerFor } from "./mcts-live-data.mjs";
+import { aggregateCapture, tempestCapture, tempestScores } from "./mcts-captures.mjs";
 import { historyStore } from "./mcts-history-store.mjs";
 
 const context = { window: {}, URLSearchParams };
@@ -280,6 +280,13 @@ test("public raw career control matches the independent queue and event totals",
   assert.equal((await get(path)).status, 502);
 });
 
+test("the comparison reader orients a sweep by team and keeps surrender scores literal", () => {
+  const input = {queueId:486, winningTaskForce:2, side1Score:4, side2Score:0, surrendered:false};
+  assert.deepEqual(tempestScores(input), [0,4]);
+  assert.deepEqual(tempestScores({...input,side1Score:1,side2Score:2,surrendered:true}), [1,2]);
+  assert.throws(() => tempestScores({...input,side1Score:3,side2Score:1}), /Inconsistent/);
+});
+
 test("Tempest is an explicit control, never a live substitute", {
   skip: !process.env.MCTS_REFERENCE_MATCH_FILE,
 }, async t => {
@@ -304,6 +311,35 @@ test("Tempest is an explicit control, never a live substitute", {
   assert.equal((await get("/matches/" + matchId)).status, 502);
 });
 
+test("native item IDs keep their owner and level when the artwork index differs", () => {
+  const data = name => JSON.parse(readFileSync(new URL("../public/data/paladins-"+name+".json", import.meta.url), "utf8"));
+  const bindings = data("mcts-build-ids");
+  for (const kind of ["card","talent"]) {
+    const catalog = new Map(data(kind+"-reference").map(entry => [entry.id,entry]));
+    for (const [key,[owner,asset]] of Object.entries(bindings[kind+"s"])) {
+      const id = Number(key);
+      const row = { player_id:7, champion_id:owner, cards:[{card_id:id,card_level:4}], talents:[{talent_id:id}] };
+      const fact = factPlayerFor(row,row)[kind+"s"][0];
+      assert.equal(catalog.get(asset).championId,owner);
+      assert.equal(fact[kind+"_id"],id);
+      assert.equal(fact[kind+"_name"],catalog.get(asset).name);
+      if (kind === "card") assert.equal(fact.card_level,4);
+      const other = factPlayerFor(row,{...row,champion_id:owner+1})[kind+"s"][0];
+      assert.equal(other[kind+"_name"],undefined);
+    }
+  }
+});
+
+test("every audited shop ID preserves the actual slot, zero-based level and store name", () => {
+  const store = JSON.parse(readFileSync(new URL("../public/data/paladins-active-items.json", import.meta.url), "utf8"));
+  for (const { fallbackId, name } of store.items) {
+    for (const level of [0,1,2]) {
+      const row = { player_id:id, champion_id:2092, items:[{slot:3,item_id:fallbackId,item_level:level}] };
+      assert.deepEqual(factPlayerFor(row, row).items, [{slot:3,item_id:fallbackId,item_level:level,item_name:name}]);
+    }
+  }
+});
+
 test("the public dashboard uses session-backed live reads and preserves the grant and source", async t => {
   t.mock.method(globalThis, "fetch", async path => ({
     ok: true, json: () => JSON.parse(readFileSync(new URL("../public" + path, import.meta.url), "utf8")),
@@ -313,7 +349,8 @@ test("the public dashboard uses session-backed live reads and preserves the gran
   const access = { remaining: 6 };
   const profile = "/players/" + id;
   const game = detail();
-  game.match = { ...marks, ...game.match, duration_seconds: null };
+  game.players[0].items = [{slot:1,item_id:33070,item_level:2}];
+  game.match = { ...marks, ...game.match, region_source: "participant_majority", duration_seconds: null };
   game.players = game.players.map((player, index) => {
     const { access: discarded, ...values } = player;
     assert.ok(discarded);
@@ -353,7 +390,9 @@ test("the public dashboard uses session-backed live reads and preserves the gran
   const result = await read(route);
   archive.mctsMatchDetail(result, mid);
   assert.equal(result.matches[0].match.duration_seconds, 1198);
+  assert.equal(result.matches[0].fact.match.region_source, "participant_majority");
   assert.equal(result.matches[0].players[9].private_slot, 10);
+  assert.deepEqual(result.matches[0].fact.players[0].items, [{slot:1,item_id:33070,item_name:"Bloodbath",item_level:2}]);
   assert.deepEqual(result.access, access);
   // Reuse an observed name only on the same game and queue. Never infer a
   // rotating arena from the queue, and never add a per-row detail request.
