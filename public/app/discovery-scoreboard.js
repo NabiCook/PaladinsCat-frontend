@@ -61,6 +61,10 @@ function Oe(value) {
   // Keep the exact MCTS name for display. Only the image key uses the
   // published map family if the variant lacks a dedicated loading screen.
   switch (key) {
+    // Wave Defense uses PvE_PrimalCourt, PvE_Marauders and PvE_Brightmarsh.
+    case "forgotten altar": return "primal court";
+    case "dark tides": return "marauders port";
+    case "corrupted burrow": return "brightmarsh";
     case "stone keep day": return "stone keep";
     case "stone keep night": return "stone keep v2 night";
     case "stone keep v1": return "stone keep classic";

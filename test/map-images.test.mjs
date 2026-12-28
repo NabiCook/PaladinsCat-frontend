@@ -125,6 +125,9 @@ test("the 32 approved map pairs and MCTS variants resolve in the app and the shi
     ["Serpent Beach (Classic)", "Match_Serpent_Beach"],
     ["Jaguar Falls V2", "Match_Jaguar_Falls"],
     ["Shooting Range Local", "Match_Shooting_Range"],
+    ["Forgotten Altar", "Match_Primal_Court"],
+    ["Dark Tides", "Match_Marauders_Port"],
+    ["Corrupted Burrow", "Match_Brightmarsh"],
     ["WIP Moss Garden", "Match_Test_Maps"],
   ]);
   for (const [name, stem] of cases) {
