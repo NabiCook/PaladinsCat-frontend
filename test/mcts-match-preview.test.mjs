@@ -211,6 +211,26 @@ test('MCTS verified private names stay match-only, tagged and distinct from unre
   assert.throws(() => normalizeDetail(source, Number(id)), /Invalid roster display identity/);
 });
 
+test('a verified public game identity keeps the normal name and link without a portal tag or profile snapshot', async () => {
+  const source = matchData().matches[0];
+  source.match.match_id = Number(id);
+  for (const row of source.players) row.match_id = Number(id);
+  Object.assign(source.players[0], { player_id:41, private_slot:null, player_name:'Name <3' });
+  Object.assign(source.players[5], { identity_status:'unresolved', player_name:null });
+  const response = JSON.parse(JSON.stringify(normalizeDetail(source, Number(id))));
+  assert.equal(response.matches[0].fact.players[0].player_name, 'Name <3');
+  const { host, rendered, requests } = await visit({ response, identity:{ user:{ id:3, linked_player_id:42 } } });
+  assert.equal(rendered.length, 1);
+  assert.match(rendered[0], /Name &lt;3/);
+  assert.match(rendered[0], /href="\/players\/41"/);
+  assert.match(rendered[0], /generated\.matches\.unknown/);
+  assert.doesNotMatch(rendered[0], /status-tag private|generated\.matches\.private|private-accounts\/|href="\/players\/0"/);
+  const rows = host.querySelectorAll('.match-build-row');
+  assert.equal(rows[0].byText('Name <3').href, '/players/41');
+  assert.equal(host.querySelectorAll('.status-tag').length, 0);
+  assert.equal(requests.length, 1);
+});
+
 test('local adapter resolves catalog IDs, normalizes fact slots, and renders winners and loadouts', async () => {
   const source = matchData().matches[0];
   source.match.match_id = Number(id);

@@ -377,7 +377,8 @@ export function createMctsProjection({champions, cards, talents, items}) {
            display.length > 128 || Array.from(display).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)))) {
         throw new Error("Invalid roster display identity");
       }
-      if (masked ? row.private_slot !== slot || row.player_name !== "Private"
+      const unnamed = status === "unresolved" && row.player_name === null;
+      if (masked ? row.private_slot !== slot || (!unnamed && row.player_name !== "Private")
         : (!(native && pendingNames && row.player_name === null) && !label(row.player_name)) || row.private_slot != null || restricted(row)) throw new Error("Invalid identity");
       const champion = nullable(row.champion_id);
       const player = { ...DATA_STATUS, ...builds(row, matchId), match_id: matchId, roster_slot: slot,

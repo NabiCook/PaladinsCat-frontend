@@ -38,8 +38,8 @@
   }
   function playerLink(player) {
     const id = Number(player.player_id), name = player.private_account_display_name || player.player_name || String(id);
-    if (mctsPreview(player) && id === 0 && player.identity_status) {
-      if (player.identity_status === 'unresolved') return t('generated.matches.unknown','Unknown');
+    if (mctsPreview(player) && id === 0) {
+      if (player.identity_status !== 'private') return t('generated.matches.unknown','Unknown');
       const identity = node('span');
       if (player.private_account_display_name) identity.append(document.createTextNode(name + ' '));
       identity.append(node('span','status-tag private',t('generated.matches.private','Private')));
@@ -334,7 +334,7 @@
     const talents=fact.talents || [], cards=fact.cards || [], items=fact.items || [];
     const disclosure=node('details','match-build-disclosure'), summary=node('summary','match-build-toggle');
     if(summaryContent)summary.append(summaryContent);else label(summary,'generated.matches.details','Details');
-    const updateSummaryLabel=()=>summary.setAttribute('aria-label',App.t('generated.matches.value1ItemsAndLoadoutDetailsForValue2',{value1:disclosure.open?t('generated.matches.collapse','Collapse'):t('generated.matches.expand','Expand'),value2:player?.private_account_display_name || (player?.identity_status === 'unresolved' ? t('generated.matches.unknown','Unknown') : player?.player_name || championName)},'{value1} items and loadout details for {value2}'));updateSummaryLabel();const arrow=node('span','match-build-arrow'),icon=document.createElementNS('http://www.w3.org/2000/svg','svg'),path=document.createElementNS('http://www.w3.org/2000/svg','path');icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('fill','none');icon.setAttribute('stroke','currentColor');icon.setAttribute('stroke-width','2');icon.setAttribute('stroke-linecap','round');icon.setAttribute('stroke-linejoin','round');icon.setAttribute('aria-hidden','true');path.setAttribute('d','m6 9 6 6 6-6');icon.append(path);arrow.append(icon);arrow.setAttribute('aria-hidden','true');summary.append(arrow);disclosure.append(summary);host.append(disclosure);
+    const updateSummaryLabel=()=>summary.setAttribute('aria-label',App.t('generated.matches.value1ItemsAndLoadoutDetailsForValue2',{value1:disclosure.open?t('generated.matches.collapse','Collapse'):t('generated.matches.expand','Expand'),value2:player?.private_account_display_name || (player?.player_id === 0 && mctsPreview(player) && player.identity_status !== 'private' ? t('generated.matches.unknown','Unknown') : player?.player_name || championName)},'{value1} items and loadout details for {value2}'));updateSummaryLabel();const arrow=node('span','match-build-arrow'),icon=document.createElementNS('http://www.w3.org/2000/svg','svg'),path=document.createElementNS('http://www.w3.org/2000/svg','path');icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('fill','none');icon.setAttribute('stroke','currentColor');icon.setAttribute('stroke-width','2');icon.setAttribute('stroke-linecap','round');icon.setAttribute('stroke-linejoin','round');icon.setAttribute('aria-hidden','true');path.setAttribute('d','m6 9 6 6 6-6');icon.append(path);arrow.append(icon);arrow.setAttribute('aria-hidden','true');summary.append(arrow);disclosure.append(summary);host.append(disclosure);
     let sequence=0;
     const weak=new WeakRef(disclosure);openDetails.add(weak);
     disclosure.discoveryRefresh=async()=>{

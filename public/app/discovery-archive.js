@@ -143,7 +143,7 @@
    *  (or its id fallback) owns the response; ten ordered roster slots 1..10
    *  with task_force 1/2 balanced 5v5; unique positive public ids with
    *  non-empty names and no private slot; the only tolerated zero id is a
-   *  safely masked slot (player_id 0 + 'Private' + private_slot equal to
+   *  safely masked slot (player_id 0 + validated name + private_slot equal to
    *  roster_slot); explicit null or non-negative integer stats; a real bans
    *  array with matching match ids, unique ban slots and bounded champion
    *  pairs; a fact mirror structurally identical to match/players/bans
@@ -211,7 +211,8 @@
             !label.trim() || label.length > 128 || Array.from(label).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127))) {
           throw new Error('Invalid private match display name');
         }
-        if (player.player_name !== 'Private' || player.private_slot !== player.roster_slot ||
+        const unnamed = player.identity_status === 'unresolved' && player.player_name === null;
+        if ((!unnamed && player.player_name !== 'Private') || player.private_slot !== player.roster_slot ||
             player.private_player_id != null || player.party_id != null ||
             player.private_account_alias != null || player.profile_snapshot != null) {
           throw new Error('MCTS match roster zero id is not a safe mask');
