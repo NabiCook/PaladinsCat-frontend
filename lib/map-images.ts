@@ -103,8 +103,10 @@ const MATCH_MAP_ARTWORK: Record<string, string> = {
 
 function mapLookupKey(value: string): string {
   const key = value
-    .replace(/^(?:live|casual)\s+/i, "")
-    .replace(/\s+\((?:onslaught|king of the hill|koth|team deathmatch|tdm|siege|payload)\)\s*$/i, "")
+    .replace(/^(?:live|casual|practice|wip)\s+/i, "")
+    .replace(/\s+\((?:onslaught|king of the hill|koth|team deathmatch|tdm|siege|payload|survival|pve)(?:\s+custom)?\)\s*$/i, "")
+    .replace(/\s+\(custom\)\s*$/i, "")
+    .replace(/\s+v1 custom\s*$/i, " v1")
     .replace(/[’']/g, "")
     .replace(/[^a-z0-9]+/gi, " ")
     .trim()
@@ -116,6 +118,7 @@ function mapLookupKey(value: string): string {
     case "forgotten altar": return "primal court";
     case "dark tides": return "marauders port";
     case "corrupted burrow": return "brightmarsh";
+    case "dragon": return "dragon arena";
     case "stone keep day": return "stone keep";
     case "stone keep night": return "stone keep v2 night";
     case "stone keep v1": return "stone keep classic";

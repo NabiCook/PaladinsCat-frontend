@@ -52,8 +52,10 @@ var n=Symbol.for("react.transitional.element"),r=Symbol.for("react.portal"),a=Sy
 // Browser bundle of lib/map-images.ts. The parity test checks this resolver.
 function Oe(value) {
   const key = value
-    .replace(/^(?:live|casual)\s+/i, "")
-    .replace(/\s+\((?:onslaught|king of the hill|koth|team deathmatch|tdm|siege|payload)\)\s*$/i, "")
+    .replace(/^(?:live|casual|practice|wip)\s+/i, "")
+    .replace(/\s+\((?:onslaught|king of the hill|koth|team deathmatch|tdm|siege|payload|survival|pve)(?:\s+custom)?\)\s*$/i, "")
+    .replace(/\s+\(custom\)\s*$/i, "")
+    .replace(/\s+v1 custom\s*$/i, " v1")
     .replace(/[’']/g, "")
     .replace(/[^a-z0-9]+/gi, " ")
     .trim()
@@ -65,6 +67,7 @@ function Oe(value) {
     case "forgotten altar": return "primal court";
     case "dark tides": return "marauders port";
     case "corrupted burrow": return "brightmarsh";
+    case "dragon": return "dragon arena";
     case "stone keep day": return "stone keep";
     case "stone keep night": return "stone keep v2 night";
     case "stone keep v1": return "stone keep classic";
