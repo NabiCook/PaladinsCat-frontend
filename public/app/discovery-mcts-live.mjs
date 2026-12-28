@@ -30,30 +30,39 @@ function projection(withBuilds) {
     createMctsProjection({ champions, buildIds, cards: cards ?? new Map(), talents: talents ?? new Map(), items: items ?? new Map() }));
 }
 
-// Only arena labels survive navigation within this document. A queue rotation
-// or an instance number alone never identifies the arena played.
+// Keep only observed labels within this document. Never infer a selection
+// from a rotation or from the numeric value of an instance.
 const arenas = new Map();
+// A click from an already loaded page should never fetch that same page again.
+let lastHistoryPage = new Set();
+function arenaKey(row) {
+  const id = Number(row.match_id);
+  if (!row.dodged && Number.isSafeInteger(id) && id > 0 &&
+      Number.isSafeInteger(row.queue_id) && row.queue_id > 0) return id + "/" + row.queue_id;
+}
 function arena(row) {
-  if (row.dodged || !Number.isSafeInteger(row.match_id) || row.match_id <= 0 ||
-      !Number.isSafeInteger(row.queue_id) || row.queue_id <= 0) return;
-  const key = row.match_id + "/" + row.queue_id;
+  const key = arenaKey(row);
+  if (!key) return;
+  const seen = arenas.get(key);
   if (row.map == null) {
-    const seen = arenas.get(key);
     if (seen) row.map = seen;
   } else if (typeof row.map === "string" && row.map.trim() && row.map.length <= 100 &&
              !/^(?:unknown(?: map)?|—)$/i.test(row.map.trim())) {
     if (arenas.size >= 50 && !arenas.has(key)) arenas.delete(arenas.keys().next().value);
-    // Conflicting labels are ineligible for reuse in either direction.
-    arenas.set(key, arenas.has(key) && arenas.get(key) !== row.map ? null : row.map);
+    // A conflict stays ineligible even if a later observation repeats one label.
+    arenas.set(key, seen !== undefined && seen !== row.map ? null : row.map);
   }
+  return arenas.get(key);
 }
 
 function history(archive, rows, id) {
-  return archive.mctsHistory(rows, id).map(row => {
+  const page = archive.mctsHistory(rows, id).map(row => {
     const result = { ...row, entry_datetime: utc(row.entry_datetime), win_status: row.dodged ? null : row.win_status };
     arena(result);
     return result;
   });
+  lastHistoryPage = new Set(page.filter(row => !row.dodged).map(row => id + "/" + arenaKey(row)));
+  return page;
 }
 
 // Physical draft slots determine sides. A newer champion can arrive before
@@ -77,7 +86,18 @@ function draftBans(draft, id, data) {
   return bans.length ? bans.sort((a, b) => a.ban_slot - b.ban_slot) : null;
 }
 
-async function scoreboard(archive, get, raw, id, focus, data) {
+// Read one selected participant's public history. Check the raw row before
+// remembering its arena. Other rows in this response never modify the board.
+async function matchEvent(archive, get, match, player, timeout) {
+  const pid = player.player_id;
+  const rows = await get("/players/" + pid + "/matches" + source + "&limit=50&offset=0&labels=1", timeout);
+  const event = archive.mctsHistory(rows, pid).find(row => Number(row.match_id) === match.match_id &&
+    !row.dodged && row.queue_id === match.queue_id &&
+    ["champion_id", "task_force", "kills", "deaths", "assists", "win_status"].every(key => row[key] === player[key]));
+  if (event) return { ...event, entry_datetime: utc(event.entry_datetime) };
+}
+
+async function scoreboard(archive, get, raw, id, focus, data, deferArena) {
   const item = raw.matches?.[0];
   if (raw.count !== 1 || raw.matches.length !== 1 || !marked(item) || !marked(item.fact) ||
       item.match?.match_id !== id || item.dataStatus?.reason !== "native_match_rows" ||
@@ -90,19 +110,26 @@ async function scoreboard(archive, get, raw, id, focus, data) {
   }
   const match = { ...item.match };
   const player = item.players.find(row => row.player_id > 0 && (focus === null || String(row.player_id) === focus));
-  // Only an exact event for a named participant can supply the missing clock.
-  // A missing or expired history window still permits the full native scoreboard.
-  if (player && (match.duration_seconds == null || match.entry_datetime == null)) {
-    const pid = player.player_id;
-    const rows = await get("/players/" + pid + "/matches" + source + "&labels=1", 2500)
-      .then(body => history(archive, body, pid)).catch(() => []);
-    const event = rows.find(row => row.match_id === id && !row.dodged && row.queue_id === match.queue_id &&
-      ["champion_id", "task_force", "kills", "deaths", "assists", "win_status"].every(key => row[key] === player[key]));
-    if (event) {
-      match.duration_seconds ??= event.duration_seconds;
-      match.entry_datetime ??= event.entry_datetime;
-      match.map ??= event.map;
-      match.region ??= event.region;
+  const clockMissing = match.duration_seconds == null || match.entry_datetime == null;
+  const key = arenaKey(match);
+  // A clicked history entry can already have supplied the label. For a
+  // direct URL, only the requested public participant can trigger a map read.
+  if (match.map == null && key && arenas.get(key)) match.map = arenas.get(key);
+  const needsArena = focus != null && match.map == null && key &&
+    !arenas.has(key) && !lastHistoryPage.has(focus + "/" + key);
+  if (player && (clockMissing || needsArena)) {
+    const lookup = matchEvent(archive, get, match, player, clockMissing ? 2500 : 10000).catch(() => undefined);
+    if (!clockMissing && deferArena) {
+      // Score, teams, builds and export are ready before this optional lookup.
+      deferArena(lookup.then(event => event && arena(event)));
+    } else {
+      const event = await lookup;
+      if (event) {
+        match.duration_seconds ??= event.duration_seconds;
+        match.entry_datetime ??= event.entry_datetime;
+        match.map ??= arena(event) ?? null;
+        match.region ??= event.region;
+      }
     }
   }
   const bans = draftBans(item.draft, id, data);
@@ -112,7 +139,7 @@ async function scoreboard(archive, get, raw, id, focus, data) {
   return result;
 }
 
-export async function websiteRead(get, path, archive = window.DiscoveryArchive) {
+export async function websiteRead(get, path, archive = window.DiscoveryArchive, deferArena) {
   const [route, query] = path.split("?");
   const params = new URLSearchParams(query);
   const player = /^\/players\/([1-9]\d*)(?:\/(mcts-profile|matches|loadouts))?$/.exec(route);
@@ -144,7 +171,7 @@ export async function websiteRead(get, path, archive = window.DiscoveryArchive) 
   } else if (kind === "loadouts") {
     result = data.normalizeLoadouts(raw, id);
   } else {
-    result = await scoreboard(archive, get, raw, id, params.get("player"), data);
+    result = await scoreboard(archive, get, raw, id, params.get("player"), data, deferArena);
   }
   return { ...result, access: raw.access };
 }

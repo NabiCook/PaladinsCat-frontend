@@ -99,7 +99,7 @@
   const mctsPreview = provider === 'mcts-preview' || provider === 'mcts-live';
   const loadMcts = () => import('./discovery-mcts-live.mjs?v=1');
   const mctsRead = provider === 'mcts-live'
-    ? async (get, route) => (await loadMcts()).websiteRead(get, route)
+    ? async (get, route, deferArena) => (await loadMcts()).websiteRead(get, route, undefined, deferArena)
     : null;
   // Start loading the mapper while the rest of the dashboard initializes.
   if (mctsRead && /^\/(?:players|matches)\/[1-9]\d*(?:\/|$)/.test(location.pathname)) {

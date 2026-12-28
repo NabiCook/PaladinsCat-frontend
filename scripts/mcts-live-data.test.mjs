@@ -394,6 +394,70 @@ test("the public dashboard uses session-backed live reads and preserves the gran
   assert.equal(result.matches[0].players[9].private_slot, 10);
   assert.deepEqual(result.matches[0].fact.players[0].items, [{slot:1,item_id:33070,item_name:"Bloodbath",item_level:2}]);
   assert.deepEqual(result.access, access);
+  // A direct match URL has no in-document history and both clocks can already be present.
+  // The published name is a test input, never a production match-to-map table.
+  const direct = async (suffix, eventChanges = {}, focus = id, detailMap = null) => {
+    const fresh = await import("../public/app/discovery-mcts-live.mjs?history=" + suffix);
+    const payload = structuredClone(responses["/matches/"+mid]);
+    const entry = payload.matches[0];
+    for (const header of [entry.match, entry.fact.match]) {
+      Object.assign(header, {map:detailMap, entry_datetime:row.entry_datetime, duration_seconds:1198});
+    }
+    const urls = [];
+    const event = {...responses[profile+"/matches"][0], map:"Splitstone Quarry", ...eventChanges};
+    const request = async path => {
+      urls.push(path);
+      if (path.startsWith("/matches/")) return payload;
+      if (suffix === "unavailable") throw new Error("History unavailable");
+      return [event];
+    };
+    const view = await fresh.websiteRead(request, "/matches/"+mid+"?player="+focus, archive);
+    assert.equal(view.matches[0].match.map, view.matches[0].fact.match.map);
+    assert.equal(entry.match.map, detailMap);
+    return {urls, name:view.matches[0].match.map, request, fresh};
+  };
+  const opened = await direct("complete-clock");
+  assert.equal(opened.name, "Splitstone Quarry");
+  assert.equal(opened.urls[1], profile+"/matches?source=mcts&live=1&limit=50&offset=0&labels=1");
+  assert.equal((await direct("detail-wins", {}, id, "Ice Mines")).urls.length, 1);
+  assert.equal((await direct("outside-roster", {}, 888)).urls.length, 1);
+  assert.equal((await direct("unavailable")).name, null);
+  for (const [field, wrong] of Object.entries({player_id:888, match_id:mid+1, queue_id:486, dodged:true,
+    kills:111, champion_id:7, task_force:2, map:"Unknown map", source:"direct"})) {
+    assert.equal((await direct("reject-"+field, {[field]:wrong})).name, null, field);
+  }
+  const separate = await import("../public/app/discovery-mcts-live.mjs?history=delayed");
+  let done, pending;
+  const paused = new Promise(resolve => { done = resolve; });
+  const delayed = async path => {
+    if (!path.startsWith("/matches/")) return paused;
+    const raw = structuredClone(responses["/matches/"+mid]);
+    for (const part of [raw.matches[0],raw.matches[0].fact]) {
+      Object.assign(part.match,{map:null,duration_seconds:1198,entry_datetime:row.entry_datetime});
+    }
+    return raw;
+  };
+  const first = await separate.websiteRead(delayed,route,archive,p => { pending = p; });
+  assert.equal(first.matches[0].players.length,10);
+  assert.equal(first.matches[0].match.map,null);
+  done([{...responses[profile+"/matches"][0],match_id:String(mid),map:"Splitstone Quarry"}]);
+  assert.equal(await pending, "Splitstone Quarry");
+  const again = await separate.websiteRead(delayed,route,archive,() => assert.fail("redundant history read"));
+  assert.equal(again.matches[0].fact.match.map,"Splitstone Quarry");
+  const clicked = await import("../public/app/discovery-mcts-live.mjs?history=clicked-missing");
+  const unnamed = structuredClone(responses["/matches/"+mid]);
+  for (const part of [unnamed.matches[0],unnamed.matches[0].fact]) {
+    Object.assign(part.match,{map:null,duration_seconds:1198,entry_datetime:row.entry_datetime});
+  }
+  await clicked.websiteRead(get,profile+"/matches?limit=50&offset=0",archive);
+  let count = 0;
+  const checked = await clicked.websiteRead(async path => {
+    count++;
+    assert.ok(path.startsWith("/matches/"));
+    return unnamed;
+  },route,archive);
+  assert.equal(checked.matches[0].match.map,null);
+  assert.equal(count,1);
   const pick = (ban_slot, champion_id) => ({match_id:mid, ban_slot, champion_id});
   item.draft = [pick(8,2288),pick(2,0xffffffff),pick(3,2071),pick(4,999999),pick(1,0)];
   const observed = (await read(route)).matches[0];

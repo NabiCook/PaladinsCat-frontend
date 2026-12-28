@@ -88,7 +88,7 @@ function installScoreboard(context, rendered) {
   runInNewContext(source.slice(start, source.lastIndexOf('})();')), context);
 }
 
-async function visit({ response = matchData(), query = '?player=42', identity = null, preview = true } = {}) {
+async function visit({ response = matchData(), query = '?player=42', identity = null, preview = true, mctsRead } = {}) {
   const host = new Element('main'), requests = [], rendered = [], clipboard = [], routes = [];
   const path = url + query;
   const document = Object.assign(new EventTarget(), {
@@ -108,7 +108,7 @@ async function visit({ response = matchData(), query = '?player=42', identity = 
       return result;
     },
   };
-  const window = { DiscoveryApp: app, DiscoveryApi: { mctsPreview: preview } };
+  const window = { DiscoveryApp: app, DiscoveryApi: { mctsPreview: preview, mctsRead } };
   const context = { window, document, Node: Element, navigator: { clipboard: { writeText: text => clipboard.push(text) } },
     location: { origin: 'http://localhost' }, URL, URLSearchParams, AbortController, AbortSignal,
     setTimeout: () => 0, clearTimeout, fetch: async () => ({ ok: true, json: async () => ({}) }) };
@@ -455,6 +455,41 @@ function observedResult(row, player = { id: 42, name: 'StupidKnife' }, extra = {
     summaryProfile: { ...marks, provisional: true, player }, ...extra,
   } });
 }
+
+test('a verified history-only board keeps its map without inventing a team total or bans', async () => {
+  const { rendered } = await visit({response: observedResult({map:'Stone Keep (Night)'})});
+  assert.equal(rendered.length, 1);
+  assert.ok(rendered[0].includes('Stone Keep (Night)'));
+  assert.match(rendered[0], /class="scoreboard-map"/);
+  assert.doesNotMatch(rendered[0], /team-total|score-bans/);
+});
+
+test('a late map updates only the active MCTS scoreboard and preserves the match response', async () => {
+  for (const leave of [false,true]) {
+    const pending = Promise.withResolvers();
+    const response = matchData();
+    for (const part of [response.matches[0],response.matches[0].fact]) part.match.map = null;
+    const {rendered,app,document} = await visit({response, mctsRead(get,route,deferArena) {
+      deferArena(pending.promise);
+      return get(route);
+    }});
+    assert.equal(rendered.length,1);
+    assert.doesNotMatch(rendered[0], /class="scoreboard-map"/);
+    if (leave) {
+      app.currentPath = () => '/players/42';
+      document.dispatchEvent(new Event('discovery:view-changed'));
+    }
+    pending.resolve('Stone Keep (Night)');
+    await setImmediate();
+    assert.equal(rendered.length,leave ? 1 : 2);
+    if (!leave) {
+      assert.ok(rendered[1].includes('Stone Keep (Night)'));
+      assert.match(rendered[1], /class="scoreboard-map"/);
+      assert.equal((rendered[1].match(/class="player-row grid-row"/g) || []).length,10);
+    }
+    assert.equal(response.matches[0].match.map,null);
+  }
+});
 
 test('verified MCTS history mounts the native board with the real row only, then upgrades on retry', async () => {
   let pending = true;

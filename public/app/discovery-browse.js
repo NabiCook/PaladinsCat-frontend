@@ -128,6 +128,7 @@
     scoreboard.dataset.scoreboardRoot = '';
     output.append(scoreboard);
     window.DiscoveryScoreboard.mount(scoreboard, detail, identity);
+    return scoreboard;
   }
 
   // A history observation is deliberately separate from the full match contract.
@@ -176,6 +177,7 @@
       const marks = {source:'mcts', authoritative:false, stats_eligible:false, provisional:true};
       const match = {
         ...marks, match_id:row.match_id, queue_id:row.queue_id, entry_datetime:row.entry_datetime,
+        map:row.map ?? null,
         duration_seconds:row.duration_seconds, limited:true,
         is_ranked:[486,428].includes(row.queue_id) ? true : [424,437,452,469].includes(row.queue_id) ? false : null,
         winning_task_force:row.win_status === 'Winner' ? team : row.win_status === 'Loser' ? 3-team : null,
@@ -246,8 +248,9 @@
         // An upstream 502 can arrive before the lazy scoreboard module. Wait
         // for its import and the viewer identity before choosing a renderer.
         const get = (route, timeoutMs=130000) => A.request(route,{timeoutMs,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(timeoutMs)])});
+        let pendingArena;
         const [response,identity] = await Promise.all([
-          (preview && window.DiscoveryApi?.mctsRead ? window.DiscoveryApi.mctsRead(get,endpoint) : get(endpoint))
+          (preview && window.DiscoveryApi?.mctsRead ? window.DiscoveryApi.mctsRead(get,endpoint, pending => { pendingArena = pending; }) : get(endpoint))
             .then(raw=>({raw}),error=>({error})),
           A.getUser(true),loadScoreboard()
         ]);
@@ -275,7 +278,15 @@
         output.replaceChildren();
         output.classList.remove('discovery-state');
         if(reference) output.append(el('p','discovery-copy',raw.previewReference));
-        mountScoreboard(output,detail,identity);
+        const board = mountScoreboard(output,detail,identity);
+        if (pendingArena) {
+          void pendingArena.then(name => {
+            if (!name || !current() || !board.isConnected || detail.match.map != null) return;
+            const match = {...detail.match, map:name};
+            const updated = {...detail, match, fact:{...detail.fact, match}};
+            window.DiscoveryScoreboard.mount(board, updated, identity);
+          });
+        }
         if (older && (['partial','unverified'].includes(raw.quality ?? raw.dataStatus?.status) || raw.stats_eligible === false || detail.players.length < 10)) {
           const warning=el('p','discovery-copy',message('history.archiveUnverified','Archived match data may be incomplete or unverified; its statistics may not be eligible for aggregation.'));
           warning.setAttribute('role','status');
