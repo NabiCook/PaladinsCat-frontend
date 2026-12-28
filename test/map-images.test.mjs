@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { fileURLToPath } from "node:url";
 import { mapImagePath, mapLoadingImagePath, matchMapImagePath, matchMapImageSources } from "../lib/map-images.ts";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
-const repositoryRoot = path.resolve(testDir, "../../..");
+const repositoryRoot = path.resolve(testDir, "..");
 
 test("LIVE map names resolve to published overhead artwork", () => {
   assert.equal(mapImagePath("LIVE Frog Isle"), "/images/maps/Frog_Isle_Overhead_Layout.png");
@@ -70,16 +71,66 @@ test("AVIF remains the preferred scoreboard source with genuine PNG fallback", (
   });
 });
 
-test("every approved review entry resolves to a published match-art pair", async () => {
-  const review = JSON.parse(await readFile(path.join(repositoryRoot, "dev", "prototypes", "scoreboard-map-image-review.json"), "utf8"));
-  assert.equal(review.maps.length, 32);
-  assert.ok(review.maps.every((map) => map.status === "approved"));
+// The original prototype directory predates the repository split. Keep the
+// approved pairs from documents/05-operations/records/scoreboard-map-image-review.md.
+const approved = new Map([
+  ["Abyss", "Match_Abyss"],
+  ["Ascension Peak", "Match_Ascension_Peak"],
+  ["Bazaar", "Match_Bazaar"],
+  ["Brightmarsh", "Match_Brightmarsh"],
+  ["Dawnforge", "Match_Dawnforge"],
+  ["Dragon Arena", "Match_Dragon_Arena"],
+  ["Fish Market", "Match_Fish_Market"],
+  ["Foreman's Rise", "Match_Foremans_Rise"],
+  ["Frostbite Cavern", "Match_Frostbite_Cavern"],
+  ["Frozen Guard", "Match_Frozen_Guard"],
+  ["Frog Isle", "Match_Frog_Isle"],
+  ["Greenwood Outpost", "Match_Greenwood_Outpost"],
+  ["Hidden Temple", "Match_Hidden_Temple"],
+  ["Ice Mines", "Match_Ice_Mines"],
+  ["Jaguar Falls", "Match_Jaguar_Falls"],
+  ["Magistrate's Archives", "Match_Magistrates_Archives"],
+  ["Marauder's Port", "Match_Marauders_Port"],
+  ["Primal Court", "Match_Primal_Court"],
+  ["Serpent Beach", "Match_Serpent_Beach"],
+  ["Shattered Desert", "Match_Shattered_Desert"],
+  ["Shooting Range", "Match_Shooting_Range"],
+  ["Snowfall Junction", "Match_Snowfall_Junction"],
+  ["Splitstone Quarry", "Match_Splitstone_Quarry"],
+  ["Stone Keep", "Match_Stone_Keep"],
+  ["Stone Keep Classic", "Match_Stone_Keep_Classic"],
+  ["Stone Keep V2 Night", "Match_Stone_Keep_V2_Night"],
+  ["Test Maps", "Match_Test_Maps"],
+  ["Throne", "Match_Throne"],
+  ["Timber Mill", "Match_Timber_Mill"],
+  ["Trade District", "Match_Trade_District"],
+  ["Tutorial", "Match_Tutorial"],
+  ["Warder's Gate", "Match_Warders_Gate"],
+]);
 
-  for (const map of review.maps) {
-    assert.equal(matchMapImagePath(map.name), `/images/maps/${map.matchAsset}.png`);
-    await Promise.all([
-      access(path.join(repositoryRoot, "src", "frontend", "public", "images", "maps", `${map.matchAsset}.png`)),
-      access(path.join(repositoryRoot, "src", "frontend", "public", "images", "maps", `${map.matchAsset}.avif`)),
-    ]);
+test("the 32 approved map pairs and MCTS variants resolve in the app and the shipped scoreboard", async () => {
+  const source = await readFile(path.join(repositoryRoot, "public/app/discovery-scoreboard.js"), "utf8");
+  const begin = source.indexOf('const De="Match_Test_Maps"');
+  const end = source.indexOf("const Fe=", begin);
+  assert.ok(begin >= 0 && end > begin);
+  const bundled = runInNewContext(source.slice(begin,end)+";Re");
+  assert.equal(approved.size, 32);
+  const cases = new Map([...approved,
+    ["Stone Keep (Night)", "Match_Stone_Keep_V2_Night"],
+    ["Ranked Stone Keep (Day)", "Match_Stone_Keep"],
+    ["Stone Keep V1", "Match_Stone_Keep_Classic"],
+    ["Trade District (Classic)", "Match_Trade_District"],
+    ["Timber Mill (Classic)", "Match_Timber_Mill"],
+    ["Warder's Gate (Classic)", "Match_Warders_Gate"],
+    ["Serpent Beach (Classic)", "Match_Serpent_Beach"],
+    ["Jaguar Falls V2", "Match_Jaguar_Falls"],
+    ["Shooting Range Local", "Match_Shooting_Range"],
+    ["WIP Moss Garden", "Match_Test_Maps"],
+  ]);
+  for (const [name, stem] of cases) {
+    const sources = matchMapImageSources(name);
+    assert.equal(sources.png, '/images/maps/'+stem+'.png');
+    assert.deepEqual({...bundled(name)}, sources);
+    await Promise.all(Object.values(sources).map(src => access(path.join(repositoryRoot,"public",src))));
   }
 });

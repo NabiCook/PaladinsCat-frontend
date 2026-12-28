@@ -102,13 +102,30 @@ const MATCH_MAP_ARTWORK: Record<string, string> = {
 };
 
 function mapLookupKey(value: string): string {
-  return value
+  const key = value
     .replace(/^(?:live|casual)\s+/i, "")
     .replace(/\s+\((?:onslaught|king of the hill|koth|team deathmatch|tdm|siege|payload)\)\s*$/i, "")
     .replace(/[’']/g, "")
     .replace(/[^a-z0-9]+/gi, " ")
     .trim()
     .toLowerCase();
+  // Keep the exact MCTS name for display. Only the image key uses the
+  // published map family if the variant lacks a dedicated loading screen.
+  switch (key) {
+    case "stone keep day": return "stone keep";
+    case "stone keep night": return "stone keep v2 night";
+    case "stone keep v1": return "stone keep classic";
+    case "shooting range local": return "shooting range";
+    case "jaguar falls rework": return "jaguar falls";
+    case "frostbite caverns": return "frostbite cavern";
+    case "trade district classic tdm": return "trade district";
+    case "foremans rise tdm": return "foremans rise";
+    case "bazaar onslaught": return "bazaar";
+    case "ascension peak onslaught": return "ascension peak";
+    case "brightmarsh onslaught": return "brightmarsh";
+    default:
+      return key.replace(/^(fish market|frog isle|frozen guard|jaguar falls|magistrates archives|serpent beach|shooting range|snowfall junction|timber mill|trade district|warders gate) (?:classic|v1|v2|custom)$/, "$1");
+  }
 }
 
 /**

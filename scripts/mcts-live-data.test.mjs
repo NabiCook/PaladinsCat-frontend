@@ -394,6 +394,22 @@ test("the public dashboard uses session-backed live reads and preserves the gran
   assert.equal(result.matches[0].players[9].private_slot, 10);
   assert.deepEqual(result.matches[0].fact.players[0].items, [{slot:1,item_id:33070,item_name:"Bloodbath",item_level:2}]);
   assert.deepEqual(result.access, access);
+  const pick = (ban_slot, champion_id) => ({match_id:mid, ban_slot, champion_id});
+  item.draft = [pick(8,2288),pick(2,0xffffffff),pick(3,2071),pick(4,999999),pick(1,0)];
+  const observed = (await read(route)).matches[0];
+  assert.deepEqual(observed.bans,[
+    {...pick(3,2071),champion_name:"Fernando"}, {...pick(8,2288),champion_name:"Makoa"},
+  ]);
+  assert.deepEqual(observed.fact.bans,observed.bans);
+  for (const bad of [
+    [pick(1,2071),pick(1,2288)], [pick(2,2071),pick(3,2071)], [pick(2,0xffffffff)],
+    [pick(9,2071)], [pick(1,999999)], [pick(1,2071),{...pick(8,2288),match_id:mid+1}],
+    [pick(1,2071),{...pick(2,2288),privacy_flag:1}],
+  ]) {
+    item.draft = bad;
+    assert.equal((await read(route)).matches[0].bans,null);
+  }
+  delete item.draft;
   // Reuse an observed name only on the same game and queue. Never infer a
   // rotating arena from the queue, and never add a per-row detail request.
   const beforeMaps = paths.length;

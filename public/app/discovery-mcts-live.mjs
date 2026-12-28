@@ -56,6 +56,27 @@ function history(archive, rows, id) {
   });
 }
 
+// Physical draft slots determine sides. A newer champion can arrive before
+// its local artwork. Omit only that name and keep the other slots unchanged.
+// Reject ambiguous ownership or a duplicate pick before using any of the draft.
+function draftBans(draft, id, data) {
+  if (!Array.isArray(draft) || !draft.length || draft.length > 8) return null;
+  const slots = new Set(), picks = new Set(), bans = [];
+  for (const slot of draft) {
+    if (slot?.match_id !== id || restricted(slot)) return null;
+    const { ban_slot, champion_id } = slot;
+    if (!Number.isSafeInteger(ban_slot) || ban_slot < 1 || ban_slot > 8 || slots.has(ban_slot) ||
+        !Number.isSafeInteger(champion_id) || champion_id < 0 || champion_id > 0xffffffff) return null;
+    slots.add(ban_slot);
+    if (champion_id === 0 || champion_id === 0xffffffff) continue;
+    if (picks.has(champion_id)) return null;
+    picks.add(champion_id);
+    const champion_name = data.championName(champion_id);
+    if (champion_name) bans.push({ match_id: id, ban_slot, champion_id, champion_name });
+  }
+  return bans.length ? bans.sort((a, b) => a.ban_slot - b.ban_slot) : null;
+}
+
 async function scoreboard(archive, get, raw, id, focus, data) {
   const item = raw.matches?.[0];
   if (raw.count !== 1 || raw.matches.length !== 1 || !marked(item) || !marked(item.fact) ||
@@ -84,19 +105,8 @@ async function scoreboard(archive, get, raw, id, focus, data) {
       match.region ??= event.region;
     }
   }
-  // The public API validates slot ownership. Only canonical champion names
-  // are eligible for the native draft strip. Missing evidence stays null.
-  const used = new Set();
-  const draft = Array.isArray(item.draft) && item.draft.length > 0 && item.draft.length <= 8
-    ? item.draft.map(slot => {
-      if (slot?.match_id !== id || !Number.isSafeInteger(slot.ban_slot) || slot.ban_slot < 1 ||
-          slot.ban_slot > 8 || used.has(slot.ban_slot) || !Number.isSafeInteger(slot.champion_id) ||
-          slot.champion_id <= 0 || restricted(slot)) return null;
-      used.add(slot.ban_slot);
-      const name = data.championName(slot.champion_id);
-      return name ? {match_id:id, ban_slot:slot.ban_slot, champion_id:slot.champion_id, champion_name:name} : null;
-    }) : null;
-  const result = data.normalizeDetail({ ...item, match, bans: draft?.every(Boolean) ? draft : null }, id);
+  const bans = draftBans(item.draft, id, data);
+  const result = data.normalizeDetail({ ...item, match, bans }, id);
   archive.mctsMatchDetail(result, id);
   arena(result.matches[0].match);
   return result;

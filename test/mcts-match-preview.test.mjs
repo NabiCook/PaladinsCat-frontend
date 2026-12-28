@@ -161,6 +161,31 @@ test('native 5v5 keeps both teams and totals without guessing map artwork or ban
   assert.equal((await visit({ response })).rendered.length, 0);
 });
 
+test('ranked bans keep their original team and order for every subset of the eight draft slots', async () => {
+  const ids = [2071,2288,2092,2509,2431,2491,2512,2393];
+  const names = ['Fernando','Makoa','Cassie','Imani','Jenos','Furia','Atlas','Willo'];
+  const picks = ids.map((champion_id,i) => ({match_id:id, ban_slot:i+1, champion_id, champion_name:names[i]}));
+  for (let mask=1; mask<256; mask++) {
+    const response = matchData(), item = response.matches[0];
+    const subset = picks.filter((_,i) => mask & (1 << i));
+    item.bans = item.fact.bans = subset.slice().reverse();
+    const {rendered:[html]} = await visit({response});
+    assert.ok(html);
+    const left = html.split('class="score-bans left"')[1].split('class="score-number')[0];
+    const right = html.split('class="score-bans right"')[1];
+    for (const [side,parity] of [[left,1],[right,0]]) {
+      assert.deepEqual([...side.matchAll(/data-ban-slot="(\d+)"/g)].map(m=>Number(m[1])),
+        subset.map(b=>b.ban_slot).filter(slot=>slot%2===parity));
+    }
+  }
+  const response = matchData(), item = response.matches[0];
+  for (const part of [item,item.fact]) {
+    Object.assign(part.match,{queue_id:424,is_ranked:false});
+    part.bans = picks;
+  }
+  assert.doesNotMatch((await visit({response})).rendered[0],/score-bans/);
+});
+
 test('detail uses verified access tiers, static descriptions, and no secondary ranked API reads', async () => {
   for (const [identity, verified] of [[{ id: 3 }, false], [{ user: { id: 3, linked_player_id: 42 } }, true]]) {
     const { host, requests, rendered } = await visit({ identity });

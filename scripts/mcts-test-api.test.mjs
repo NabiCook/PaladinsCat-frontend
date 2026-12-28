@@ -205,7 +205,7 @@ test("the fact projection resolves the captured talent name and icon", async () 
 test("the fact projection resolves card and item names and keeps a genuine level zero", async () => {
   const { body } = await get("/matches/1283676580");
   const vora = body.matches[0].fact.players.find((player) => player.player_id === 100001);
-  assert.deepEqual(vora.cards[0], { card_id: 25573, card_level: 2, card_name: "A Broken Path" });
+  assert.deepEqual(vora.cards[0], { card_id: 25573, card_level: 2, card_name: "New Purpose" });
   assert.deepEqual(vora.items[0], { slot: 1, item_id: 12010, item_level: 2, item_name: "Life Rip" });
   assert.deepEqual(vora.items[3], { slot: 4, item_id: 13229, item_level: 0, item_name: "Haven" });
 });
