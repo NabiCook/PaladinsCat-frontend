@@ -90,7 +90,7 @@ function installScoreboard(context, rendered) {
   runInNewContext(source.slice(start, source.lastIndexOf('})();')), context);
 }
 
-async function visit({ matchId = id, response = matchData(), query = '?player=42', identity = null, preview = true, mctsRead, stats, scope = '' } = {}) {
+async function visit({ matchId = id, response = matchData(), query = '?player=42', identity = null, preview = true, mctsRead, stats, lobby = 'all' } = {}) {
   const host = new Element('main'), requests = [], rendered = [], clipboard = [], routes = [];
   const matchPath = '/matches/' + matchId;
   const path = matchPath + query;
@@ -103,7 +103,7 @@ async function visit({ matchId = id, response = matchData(), query = '?player=42
     registerRoute: (pattern, fn) => routes.push([pattern, fn]), createPage: () => host, open() {},
     currentPath: () => path, getUser: async () => identity, t: message, message, locale: 'en-US',
     setText: (element, text) => { element.textContent = text; }, formatDate: d => d.toISOString(),
-    scopedPath: path => path + scope,
+    scopedPath: path => window.DiscoveryLobbyTier.withStoredLobbyTier(path),
     formatNumber: (n, options) => n == null ? '—' : options?.style === 'percent' ? new Intl.NumberFormat('en-US', options).format(n) : String(n),
     async request(endpoint, options) {
       requests.push({ endpoint, options });
@@ -117,6 +117,8 @@ async function visit({ matchId = id, response = matchData(), query = '?player=42
   const context = { window, document, Node: Element, navigator: { clipboard: { writeText: text => clipboard.push(text) } },
     location: { origin: 'http://localhost' }, URL, URLSearchParams, AbortController, AbortSignal,
     setTimeout: () => 0, clearTimeout, fetch: async () => ({ ok: true, json: async () => ({}) }) };
+  window.localStorage = { getItem: key => key === 'pc_lobby_tier_filter' ? lobby : null };
+  runInNewContext(read('lobby-tier'), context);
   runInNewContext(read('archive'), context);
   context.matchFormat = runInNewContext(read('match-format').replace(/^export /gm, '') +
     '\n({deriveMissingMatchCreditRates,computeDamageStats,computeTeamAverages,storedProfileForMatch})', context);
@@ -205,7 +207,7 @@ test('recorded MCTS builds use scoped ranked metrics independently of the verifi
       ] }];
       throw Error('unexpected metric path');
     };
-    const { host, requests, rendered } = await visit({ identity, scope, stats });
+    const { host, requests, rendered } = await visit({ identity, lobby: 'diamond-plus', stats });
     assert.equal(rendered.length, 1);
     const rows = host.querySelectorAll('.match-build-row');
     assert.equal(rows.length, 10);
@@ -217,6 +219,7 @@ test('recorded MCTS builds use scoped ranked metrics independently of the verifi
     await disclosure.discoveryRefresh();
     assert.ok(disclosure.querySelector('.match-build-details').byText('Item 6'));
     assert.ok(disclosure.byText('Ranked performance'));
+    assert.ok(disclosure.byText('account.lobbyTier.diamondPlus.label'));
     assert.deepEqual(disclosure.querySelectorAll('.match-entry-metrics').map(el => el.all().map(n => n.textContent).join('')), [
       'WR 60% · PR 50% · 10 plays', 'WR 75% · PR 80% · 8 picks', 'WR 50% · PR 20% · 4 uses',
     ]);
@@ -260,6 +263,7 @@ test('mapped stats use website IDs without overwriting MCTS talent and card IDs 
   await panel.discoveryRefresh();
   assert.ok(requests.some(r => r.endpoint === '/stats/cards/2566?mode=ranked&talentId=33052'));
   const details = panel.querySelector('.match-build-details');
+  assert.ok(details.querySelector('.match-build-details-header').byText('All'));
   assert.match(details.byText('Everlasting Power').href, /cards\/32757\?talentId=33052&/);
   assert.match(details.byText('Umbral Lance').href, /\?talentId=33052&/);
   assert.deepEqual(panel.querySelectorAll('.match-entry-metrics').map(el => el.all().map(n => n.textContent).join('')), [
