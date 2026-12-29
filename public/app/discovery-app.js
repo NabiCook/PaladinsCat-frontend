@@ -246,7 +246,14 @@
   // scripts run before DOMContentLoaded, so every module has registered by then —
   // except the route modules that index.html appends after the first route paint.
   const bootPath = location.pathname + location.search + location.hash;
-  const boot = () => { if ((bootPath !== '/' || initialDocument) && resolve(bootPath)) navigate(bootPath); };
+  const boot = () => {
+    // History restoration may have opened this exact MCTS view before the
+    // startup timer. Keep its in-flight read and its scroll position.
+    if (window.DiscoveryApi?.mctsRead && currentPath === bootPath &&
+        viewPaths.get(shell.dataset.view) === bootPath &&
+        /^\/(?:players|matches)\/[1-9]\d*(?:[/?#]|$)/.test(bootPath)) return;
+    if ((bootPath !== '/' || initialDocument) && resolve(bootPath)) navigate(bootPath);
+  };
   const routeModules = window.DiscoveryRouteModulesReady;
   const enterRoute = () => {
     if (resolve(bootPath)) boot();
