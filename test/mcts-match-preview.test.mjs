@@ -7,6 +7,8 @@ import { runInNewContext } from 'node:vm';
 import * as React from 'react';
 import * as jsx from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { tempestCapture } from '../scripts/mcts-captures.mjs';
+import { matchMapImageSources } from '../lib/map-images.ts';
 import { normalizeDetail, normalizeCareer, normalizeLoadouts } from '../scripts/mcts-live-data.mjs';
 
 const read = name => readFileSync(new URL('../public/app/discovery-' + name + '.js', import.meta.url), 'utf8');
@@ -80,7 +82,7 @@ function installScoreboard(context, rendered) {
   Object.assign(context, {
     a: React, r: jsx, l: { createRoot: () => ({ render: tree => rendered.push(renderToStaticMarkup(tree)), unmount() {} }) },
     Xe: () => context.window.DiscoveryApp, En: () => ({ user: null, isLoading: false }),
-    Nn: ({ children }) => children, o: 'a', We: raw => new Date(raw), Re: () => ({ avif: '/map', png: '/map.png' }),
+    Nn: ({ children }) => children, o: 'a', We: raw => new Date(raw), Re: matchMapImageSources,
     ln: () => null, an: context.matchFormat.computeDamageStats, $e: displayTier => ({ displayTier }),
     Me: name => name.toLowerCase(), Ve: () => '/rank', u: () => '/champion', rn: () => null,
     Je: ({ talentName }) => talentName, On: ({ children }) => children,
@@ -88,9 +90,10 @@ function installScoreboard(context, rendered) {
   runInNewContext(source.slice(start, source.lastIndexOf('})();')), context);
 }
 
-async function visit({ response = matchData(), query = '?player=42', identity = null, preview = true, mctsRead } = {}) {
+async function visit({ matchId = id, response = matchData(), query = '?player=42', identity = null, preview = true, mctsRead } = {}) {
   const host = new Element('main'), requests = [], rendered = [], clipboard = [], routes = [];
-  const path = url + query;
+  const matchPath = '/matches/' + matchId;
+  const path = matchPath + query;
   const document = Object.assign(new EventTarget(), {
     createTextNode:textContent=>Object.assign(new Element('#text'),{textContent}),
     createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag), querySelector: () => null,
@@ -120,8 +123,8 @@ async function visit({ response = matchData(), query = '?player=42', identity = 
   let moderation = 0;
   window.DiscoveryScoreboard.withCurrentStoredModeration = async detail => { moderation++; return detail; };
   runInNewContext(read('browse').replace(/import\('\.\/discovery-scoreboard\.js\?v=\d+'\)/g, 'Promise.resolve()'), context);
-  const [, show] = routes.find(([pattern]) => pattern.test?.(url));
-  await show(path, [url, id]);
+  const [, show] = routes.find(([pattern]) => pattern.test?.(matchPath));
+  await show(path, [matchPath, matchId]);
   await setImmediate();
   return { features:window.DiscoveryMatchFeatures,host, requests, rendered, clipboard, moderation, app, document };
 }
@@ -605,6 +608,92 @@ test('a limited result cannot mix owners, disclose a refused identity or fill a 
     assert.equal((await visit({query,response:observedResult({})})).rendered.length, 0);
   }
 });
+
+// Reference files exercise presentation only. Only a complete, named PvP
+// roster qualifies. A limited history board cannot satisfy this check.
+test('captured full match renders its observed map and artwork for both teams', {
+  skip: !process.env.MCTS_REFERENCE_MATCH_FILE,
+}, async () => {
+  const file = process.env.MCTS_REFERENCE_MATCH_FILE;
+  const raw = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  const mid = raw.matchId - 7 * 2 ** 32;
+  const captured = tempestCapture(file, mid);
+  const { match, players } = captured;
+  assert.ok([424, 486].includes(match.queue_id), 'expected Siege or Ranked');
+  assert.equal(raw.partial, false);
+  assert.equal(raw.playersPerSide, 5);
+  assert.equal(players.length, 10);
+  assert.ok(players.every(p => p.player_id > 0 && p.champion_id > 0));
+  assert.equal(new Set(players.map(p => p.player_id)).size, 10);
+  for (const team of [1, 2]) assert.equal(players.filter(p => p.task_force === team).length, 5);
+  assert.ok(Number.isInteger(raw.mapGameId) && raw.mapGameId > 0);
+  assert.ok(raw.mapName?.trim() && !/^unknown(?: map)?$/i.test(raw.mapName.trim()));
+  const { png, avif } = matchMapImageSources(raw.mapName);
+  assert.doesNotMatch(png, /Match_Test_Maps/);
+
+  const response = normalizeDetail(captured, mid);
+  response.previewReference = response.dataStatus.reference = 'Tempest Stats';
+  const { rendered, host } = await visit({ matchId: String(mid), response, query: '?reference=tempest' });
+  assert.ok(host.byText('Tempest Stats'));
+  assert.equal(rendered.length, 1);
+  const html = rendered[0];
+  assert.equal((html.match(/class="player-row grid-row"/g) || []).length, 10);
+  assert.doesNotMatch(html, /status-tag limited/);
+  assert.ok(html.includes(raw.mapName.replaceAll("'", '&#x27;')));
+  assert.ok(html.includes('data-export-src="' + png + '"'));
+  assert.ok(html.includes(avif));
+  assert.equal((await visit({ matchId: String(mid), response })).rendered.length, 0);
+});
+
+// Opt-in comparison of two independent captures. Never merge fields from the
+// reference into the public response, even when the public map is missing.
+if (process.env.MCTS_PUBLIC_MATCH_FILE) {
+  test('public MCTS map matches the same full 5v5 reference', async t => {
+    const raw = JSON.parse(readFileSync(process.env.MCTS_PUBLIC_MATCH_FILE, 'utf8'));
+    const game = raw.matches[0];
+    const mid = game.match.match_id;
+    const expected = tempestCapture(process.env.MCTS_REFERENCE_MATCH_FILE, mid);
+    assert.equal(raw.source, 'mcts');
+    assert.equal(game.match.queue_id, expected.match.queue_id);
+    assert.ok([424, 486].includes(game.match.queue_id));
+    assert.equal(game.players.length, 10);
+    assert.equal(expected.players.length, 10);
+    assert.equal(new Set(game.players.map(p => p.player_id)).size, 10);
+    for (const team of [1, 2]) assert.equal(game.players.filter(p => p.task_force === team).length, 5);
+    for (const player of game.players) {
+      assert.ok(player.player_id > 0 && player.private_slot == null);
+      const other = expected.players.find(p => p.player_id === player.player_id);
+      assert.ok(other);
+      for (const key of ['task_force', 'champion_id', 'kills', 'deaths', 'assists']) {
+        assert.equal(player[key], other[key]);
+      }
+    }
+    const { websiteRead } = await import('../public/app/discovery-mcts-live.mjs');
+    t.mock.method(globalThis, 'fetch', async path => ({
+      ok: true, json: () => JSON.parse(readFileSync(new URL('../public' + path, import.meta.url), 'utf8')),
+    }));
+    const history = process.env.MCTS_PUBLIC_HISTORY_FILE
+      ? JSON.parse(readFileSync(process.env.MCTS_PUBLIC_HISTORY_FILE, 'utf8'))
+      : null;
+    const owner = history?.find(r => r.match_id === mid && !r.dodged)?.player_id;
+    if (history) assert.ok(owner && game.players.some(p => p.player_id === owner));
+    const context = { window: {}, URLSearchParams };
+    runInNewContext(read('archive'), context);
+    const get = async path => {
+      if (path.startsWith('/matches/' + mid + '?')) return raw;
+      assert.ok(history && path.startsWith('/players/' + owner + '/matches?'));
+      return history;
+    };
+    const query = owner ? '?player=' + owner : '';
+    const response = await websiteRead(get, '/matches/' + mid + query, context.window.DiscoveryArchive);
+    const { rendered } = await visit({ matchId: String(mid), query, response });
+    assert.equal(rendered.length, 1);
+    assert.equal((rendered[0].match(/class="player-row grid-row"/g) || []).length, 10);
+    assert.ok(expected.match.map);
+    assert.equal(response.matches[0].match.map, expected.match.map, 'public full-match map');
+    assert.ok(rendered[0].includes(matchMapImageSources(expected.match.map).png));
+  });
+}
 
 test('only the explicit Tempest control displays reference data and preserves its shared link', async () => {
   const response = { ...matchData(), previewReference: 'Tempest Stats' };
