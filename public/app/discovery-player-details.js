@@ -193,14 +193,15 @@
   }
 
   let loadingFrameManifest;
-  function avatarPath(player) {
+  function avatarPath(player,verifiedAvatarId=null) {
+    if(/^[1-9]\d{0,9}$/.test(String(verifiedAvatarId)))return '/player-avatars/'+verifiedAvatarId+'.png';
     const id=Number(player.avatar_id);if(!Number.isSafeInteger(id)||id<=0||id>9999999999)return null;
     try{const url=new URL(player.avatar_url);if(url.origin!=='https://hirez-api.onrender.com'||url.pathname!=='/paladins/avatar/'+id||url.username||url.password||url.search||url.hash)return null;}catch{return null;}return'/player-avatars/'+id+'.png';
   }
   window.DiscoveryPlayerAvatarPath = avatarPath;
   function frameKey(value){return String(value||'').replace(/<[^>]*>/g,' ').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase('en-US').replace(/&/g,' and ').replace(/\bloading\s+frame\b/g,' ').replace(/\bframe\b/g,' ').replace(/[^a-z0-9]+/g,'');}
   async function identityArt(ctx,host,player,verifiedAvatarId=null) {
-    const defaultAvatar='/images/icons/Avatar_Default_Icon.avif',avatar=/^[1-9]\d{0,9}$/.test(String(verifiedAvatarId))?'/player-avatars/'+verifiedAvatarId+'.png':avatarPath(player)||defaultAvatar;
+    const defaultAvatar='/images/icons/Avatar_Default_Icon.avif',avatar=avatarPath(player,verifiedAvatarId)||defaultAvatar;
     if(!loadingFrameManifest)loadingFrameManifest=fetch('/images/loading-frames/manifest.json',{signal:AbortSignal.timeout(10000)}).then(response=>{if(!response.ok)throw Error('Frame manifest unavailable');return response.json();}).catch(error=>{loadingFrameManifest=null;throw error;});
     let frame;try{const manifest=await loadingFrameManifest,key=frameKey(player.loading_frame||'Default Ally Team');frame=manifest.frames.find(row=>[row.name,...row.aliases].some(alias=>frameKey(alias)===key))||manifest.frames.find(row=>row.name==='Default Ally Team');}catch{}
     if(!active(ctx))return;

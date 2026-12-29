@@ -30,8 +30,14 @@
       if (avatar) avatar.src = defaultAvatar;
       const id = Number(user?.linked_player_id ?? user?.linkedPlayerId);
       if (avatar && Number.isSafeInteger(id) && id > 0) {
-        void app.request('/players/' + id, { timeoutMs: 65000 }).then(response => {
-          if (current === revision) avatar.src = window.DiscoveryPlayerAvatarPath?.(response?.player ?? response) || defaultAvatar;
+        const path = '/players/' + id;
+        const live = window.DiscoveryApi?.mctsRead;
+        const get = route => app.request(route, { timeoutMs: 30000, retries: 0 });
+        const request = live ? live(get, path) : app.request(path, { timeoutMs: 65000 });
+        void request.then(response => {
+          if (current !== revision) return;
+          const player = live ? window.DiscoveryArchive.mctsProfile(response, id) : response?.player ?? response;
+          avatar.src = window.DiscoveryPlayerAvatarPath?.(player, live ? player.avatar : null) || defaultAvatar;
         }).catch(() => {});
       }
       if (previous !== JSON.stringify(user)) document.dispatchEvent(new CustomEvent('discovery:session-changed'));

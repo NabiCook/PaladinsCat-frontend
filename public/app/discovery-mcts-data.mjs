@@ -364,6 +364,8 @@ export function createMctsProjection({champions, cards, talents, items, buildIds
       if ((row[key]?.length ?? 0) > build[key].length) throw new Error("Invalid build entry");
       build[key].forEach((item, i) => {
         const id = integer(item[type + "_id"], 1);
+        const slot = row[key]?.[i]?.slot;
+        if (key === "cards" && slot != null) item.slot = integer(slot, 1);
         // Only the live detail view needs a website join key. The captured
         // fact projection above stays identical to the MCTS wire contract.
         if (buildIds?.[key]?.[id]) {
@@ -394,6 +396,8 @@ export function createMctsProjection({champions, cards, talents, items, buildIds
       entry_datetime: h.entry_datetime == null ? null : utc(h.entry_datetime),
       is_ranked: h.queue_id === 486 ? true : [424,428,452,469].includes(h.queue_id) ? false : null,
       surrendered: typeof h.surrendered === "boolean" ? h.surrendered : null };
+    if (typeof h.stats_kept === 'boolean') match.stats_kept = h.stats_kept;
+    if (match.duration_seconds && h.duration_source === 'unanimous_participant_time') match.duration_source = h.duration_source;
     if (match.region && h.region_source === 'participant_majority') match.region_source = h.region_source;
     const parties = new Map();
     const players = envelope.players.map((row, index) => {
@@ -421,10 +425,11 @@ export function createMctsProjection({champions, cards, talents, items, buildIds
         win_status: winner == null ? null : winner === row.task_force ? "Winner" : "Loser" };
       for (const field of counters) player[field] = nullable(row[field]);
       if (row.profile_snapshot != null) player.profile_snapshot = publicSnapshot(row);
-      for (const key of ['damage_bot','magical_damage','physical_damage','physical_damage_taken','magical_damage_taken']) {
+      for (const key of ['kills_player','damage_bot','magical_damage','physical_damage','physical_damage_taken','magical_damage_taken']) {
         if (row[key] != null) player[key] = integer(row[key]);
       }
       const weapon = nullable(row.in_hand_damage ?? row.damage_done_in_hand);
+      if (weapon != null) player.in_hand_damage = weapon;
       if (weapon != null && player.damage_done_physical != null && weapon <= player.damage_done_physical) {
         player.damage_done_in_hand = weapon;
         player.damage_breakdown_available = true;

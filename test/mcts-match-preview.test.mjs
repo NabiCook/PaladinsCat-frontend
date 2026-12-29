@@ -397,6 +397,11 @@ test('live snapshots restore native levels, platform and mastery only for the ma
     level:338,region:'Europe',platform:'Steam',avatar:'24177',mastery_level:72,mastery_xp:47512345,
     kbm_tier:26,kbm_rank:87,kbm_points:0,kbm_peak_tier:27,kbm_dodges:3,cheater:true,verified:true,extra:'excluded'};
   player.damage_bot=7;player.in_hand_damage=60;
+  player.kills_player=player.kills;
+  player.cards=[{slot:4,card_id:32747,card_level:1}];
+  src.match.duration_seconds=420;
+  src.match.duration_source='unanimous_participant_time';
+  src.match.stats_kept=false;
   const response=normalizeDetail(src,Number(id)),row=response.matches[0].players[1];
   assert.equal(row.profile_snapshot.level,338);
   assert.equal(row.profile_snapshot.platform,'Steam');
@@ -404,6 +409,11 @@ test('live snapshots restore native levels, platform and mastery only for the ma
   assert.equal(row.profile_snapshot.verified,undefined);
   assert.equal(row.damage_breakdown_available,true);
   assert.equal(row.damage_done_in_hand,60);
+  assert.equal(row.in_hand_damage,60);
+  assert.equal(row.cards[0].slot,4);
+  assert.equal(row.kills_player,player.kills);
+  assert.equal(response.matches[0].match.duration_source,'unanimous_participant_time');
+  assert.equal(response.matches[0].match.stats_kept,false);
   const {host,rendered,requests}=await visit({response,identity:{user:{id:3,linked_player_id:42}}});
   assert.equal(requests.length,1);
   assert.match(rendered[0],/338/);
@@ -806,4 +816,26 @@ test('navigation aborts pending match reads and suppresses late full data', asyn
   pending.resolve(matchData());
   await setImmediate();
   assert.equal(rendered.length, 0);
+});
+
+test('the linked avatar uses the verified MCTS profile without ordinary recovery', async () => {
+  const { websiteRead } = await import('../public/app/discovery-mcts-live.mjs');
+  for (const returned of [42, 43]) {
+    const calls = [], avatar = {addEventListener(){}};
+    const trigger = {dataset:{},setAttribute(){},addEventListener(){},querySelector:key=>key==='img'?avatar:null};
+    const document = {querySelector:()=>trigger,addEventListener(){},dispatchEvent(){}};
+    const window = {addEventListener(){},DiscoveryApi:{mctsRead:(get,path)=>websiteRead(get,path,window.DiscoveryArchive)},
+      DiscoveryPlayerAvatarPath:(player,id)=>id && '/player-avatars/'+id+'.png',
+      DiscoveryApp:{t:()=>'',getUser:async()=>({user:{id:4,linked_player_id:42}}),
+        request:async path=>{
+          calls.push(path);
+          return {...marks,provisional:true,player:{id:returned,name:'Member',avatar:'24177'}};
+        }}};
+    const context={window,document,CustomEvent:class {}};
+    runInNewContext(read('archive'),context);
+    runInNewContext(read('profile'),context);
+    await setImmediate();
+    assert.deepEqual(calls,['/players/42?source=mcts&live=1']);
+    assert.equal(avatar.src,returned===42?'/player-avatars/24177.png':'/images/icons/Avatar_Default_Icon.avif');
+  }
 });
