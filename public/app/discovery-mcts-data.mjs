@@ -105,7 +105,8 @@ export function matchItemReferences(historical, active) {
 
 export function createMctsProjection({champions, cards, talents, items, buildIds}) {
   // The game item ID owns the fact. Some reference IDs name a different
-  // card in the same champion's catalog. Resolve the art and label only.
+  // card in the same champion's catalog. The website reference also owns
+  // the ranked stats and links. Keep the captured ID in the match fact.
   // refs: public/data/paladins-mcts-build-ids.json, docs/mcts-coverage.md
   function equipmentReference(kind, table, id, championId) {
     const binding = buildIds?.[kind]?.[id];
@@ -362,7 +363,13 @@ export function createMctsProjection({champions, cards, talents, items, buildIds
       const type = key.slice(0, -1);
       if ((row[key]?.length ?? 0) > build[key].length) throw new Error("Invalid build entry");
       build[key].forEach((item, i) => {
-        integer(item[type + "_id"], 1);
+        const id = integer(item[type + "_id"], 1);
+        // Only the live detail view needs a website join key. The captured
+        // fact projection above stays identical to the MCTS wire contract.
+        if (buildIds?.[key]?.[id]) {
+          const ref = equipmentReference(key, key === "cards" ? cards : talents, id, row.champion_id);
+          if (ref?.id && ref.id !== id) item.reference_id = ref.id;
+        }
         const level = item[type + "_level"];
         if (level != null) integer(level);
         const name = type + "_name";

@@ -90,7 +90,7 @@ function installScoreboard(context, rendered) {
   runInNewContext(source.slice(start, source.lastIndexOf('})();')), context);
 }
 
-async function visit({ matchId = id, response = matchData(), query = '?player=42', identity = null, preview = true, mctsRead } = {}) {
+async function visit({ matchId = id, response = matchData(), query = '?player=42', identity = null, preview = true, mctsRead, stats, scope = '' } = {}) {
   const host = new Element('main'), requests = [], rendered = [], clipboard = [], routes = [];
   const matchPath = '/matches/' + matchId;
   const path = matchPath + query;
@@ -103,9 +103,11 @@ async function visit({ matchId = id, response = matchData(), query = '?player=42
     registerRoute: (pattern, fn) => routes.push([pattern, fn]), createPage: () => host, open() {},
     currentPath: () => path, getUser: async () => identity, t: message, message, locale: 'en-US',
     setText: (element, text) => { element.textContent = text; }, formatDate: d => d.toISOString(),
-    formatNumber: n => n == null ? '—' : String(n),
+    scopedPath: path => path + scope,
+    formatNumber: (n, options) => n == null ? '—' : options?.style === 'percent' ? new Intl.NumberFormat('en-US', options).format(n) : String(n),
     async request(endpoint, options) {
       requests.push({ endpoint, options });
+      if (endpoint.startsWith('/stats/')) return stats(endpoint);
       const result = typeof response === 'function' ? response() : response;
       if (result instanceof Error) throw result;
       return result;
@@ -189,9 +191,21 @@ test('ranked bans keep their original team and order for every subset of the eig
   assert.doesNotMatch((await visit({response})).rendered[0],/score-bans/);
 });
 
-test('detail uses verified access tiers, static descriptions, and no secondary ranked API reads', async () => {
+test('recorded MCTS builds use scoped ranked metrics independently of the verified match grant', async () => {
   for (const [identity, verified] of [[{ id: 3 }, false], [{ user: { id: 3, linked_player_id: 42 } }, true]]) {
-    const { host, requests, rendered } = await visit({ identity });
+    const scope = '&tierMin=21&tierMax=26';
+    const stats = path => {
+      if (path.startsWith('/stats/talents/')) return { totalMatches: 20, talents: [{ talentId: 6, totalPlays: 10, winRate: 60 }] };
+      if (path.startsWith('/stats/cards/')) return { talentId: 6, totalMatches: 10, cards: [{
+        cardId: 6, cardName: 'Card 6', levels: [{ level: 1, plays: 1, winRate: 0 }, { level: 2, plays: 8, winRate: 75 }],
+      }] };
+      if (path.startsWith('/stats/items?')) return [{ item_id: 6, breakdown: [
+        { slot: 2, item_level: 0, win_rate: 100, pick_rate: 10, total_uses: 2 },
+        { slot: 1, item_level: 0, win_rate: 50, pick_rate: 20, total_uses: 4 },
+      ] }];
+      throw Error('unexpected metric path');
+    };
+    const { host, requests, rendered } = await visit({ identity, scope, stats });
     assert.equal(rendered.length, 1);
     const rows = host.querySelectorAll('.match-build-row');
     assert.equal(rows.length, 10);
@@ -202,8 +216,15 @@ test('detail uses verified access tiers, static descriptions, and no secondary r
     disclosure.open = true;
     await disclosure.discoveryRefresh();
     assert.ok(disclosure.querySelector('.match-build-details').byText('Item 6'));
-    assert.equal(disclosure.querySelector('.match-entry-metrics'), undefined);
-    assert.equal(requests.length, 1);
+    assert.ok(disclosure.byText('Ranked performance'));
+    assert.deepEqual(disclosure.querySelectorAll('.match-entry-metrics').map(el => el.all().map(n => n.textContent).join('')), [
+      'WR 60% · PR 50% · 10 plays', 'WR 75% · PR 80% · 8 picks', 'WR 50% · PR 20% · 4 uses',
+    ]);
+    assert.deepEqual(requests.slice(1).map(r => r.endpoint).sort(), [
+      '/stats/cards/2092?mode=ranked&talentId=6' + scope,
+      '/stats/items?mode=ranked&limit=200&championId=2092' + scope,
+      '/stats/talents/2092?mode=ranked' + scope,
+    ]);
   }
   const response = matchData();
   response.access = { tier: 'guest' };
@@ -211,6 +232,54 @@ test('detail uses verified access tiers, static descriptions, and no secondary r
   assert.equal(host.querySelectorAll('.match-build-row').length, 10);
   assert.equal(host.querySelector('.match-statistics'), undefined);
   assert.equal(host.querySelector('.match-matchup-card'), undefined);
+});
+
+test('mapped stats use website IDs without overwriting MCTS talent and card IDs or guessing an item level', async () => {
+  const source = matchData().matches[0];
+  source.match.match_id = Number(id);
+  for (const row of source.players) row.match_id = Number(id);
+  Object.assign(source.players[0], {
+    champion_id: 2566, champion_name: 'Omen', talents: [{talent_id: 32761}],
+    cards: [{card_id: 32747, card_level: 5}], items: [{item_id: 13071, slot: 1}],
+  });
+  const response = normalizeDetail(source, Number(id));
+  const recorded = response.matches[0].fact.players[0];
+  assert.equal(recorded.cards[0].card_id, 32747);
+  assert.equal(recorded.talents[0].talent_id, 32761);
+  const stats = path => {
+    if (path.startsWith('/stats/talents/')) return {totalMatches: 20, talents: [{talentId: 33052, totalPlays: 10, winRate: 50}]};
+    if (path.startsWith('/stats/items?')) return [{item_id: 13071, breakdown: [{slot: 1, item_level: 0, win_rate: 25, pick_rate: 20, total_uses: 4}]}];
+    return {talentId: 33052, totalMatches: 10, cards: [
+      {cardId: 32747, cardName: 'Engulfing Mire', levels: [{level: 5, plays: 1, winRate: 0}]},
+      {cardId: 32757, cardName: 'Everlasting Power', levels: [{level: 5, plays: 5, winRate: 60}]},
+    ]};
+  };
+  const {host, requests} = await visit({response, stats});
+  const panel = host.querySelector('.match-build-disclosure');
+  panel.open = true;
+  await panel.discoveryRefresh();
+  assert.ok(requests.some(r => r.endpoint === '/stats/cards/2566?mode=ranked&talentId=33052'));
+  const details = panel.querySelector('.match-build-details');
+  assert.match(details.byText('Everlasting Power').href, /cards\/32757\?talentId=33052&/);
+  assert.match(details.byText('Umbral Lance').href, /\?talentId=33052&/);
+  assert.deepEqual(panel.querySelectorAll('.match-entry-metrics').map(el => el.all().map(n => n.textContent).join('')), [
+    'WR 50% · PR 50% · 10 plays', 'WR 60% · PR 50% · 5 picks', 'No ranked sample in this lobby scope.',
+  ]);
+});
+
+test('a wrong card filter or unavailable stats retain the recorded build and original unavailable labels', async () => {
+  const {host} = await visit({stats: path => {
+    if (path.startsWith('/stats/cards/')) return {talentId: 6, cards: []};
+    throw Error('Unavailable');
+  }});
+  const panel = host.querySelector('.match-build-disclosure');
+  panel.open = true;
+  await panel.discoveryRefresh();
+  assert.ok(panel.byText('Card 1'));
+  assert.ok(panel.byText('Item 1'));
+  assert.ok(panel.byText('Talent statistics unavailable'));
+  assert.ok(panel.byText('Card statistics unavailable'));
+  assert.ok(panel.byText('Item stats unavailable.'));
 });
 
 test('MCTS verified private names stay match-only, tagged and distinct from unresolved identities', async () => {
