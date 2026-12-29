@@ -456,6 +456,47 @@ function observedResult(row, player = { id: 42, name: 'StupidKnife' }, extra = {
   } });
 }
 
+test('public MCTS roster failure uses only a current public owner and the matching played history event', async () => {
+  const error = Object.assign(new Error('MCTS unavailable'), {status:503, code:'MCTS_RELAY_UNAVAILABLE'});
+  const profile = { ...marks, provisional:true, player:{ id:42, name:'Public Owner' } };
+  const event = { ...summary, queue_id:480, task_force:1, map:'Throne', duration_seconds:632,
+    champion_id:2554, win_status:'Loser', kills:10, deaths:17, assists:8 };
+  const calls = [];
+  const adapter = (rows, owner = profile, failure = error) => async (_get, path) => {
+    calls.push(path);
+    if (path.startsWith('/matches/')) throw failure;
+    if (path === '/players/42?source=mcts') return owner;
+    if (path === '/players/42/matches?source=mcts&limit=50&offset=0') return rows;
+    throw Error('unexpected request ' + path);
+  };
+  const { rendered } = await visit({ mctsRead:adapter([{ ...event, match_id:123, map:'Ice Mines' },event]) });
+  assert.equal(rendered.length,1);
+  assert.match(rendered[0], /Throne/);
+  assert.match(rendered[0], /Public Owner/);
+  assert.match(rendered[0], /status-tag limited/);
+  assert.doesNotMatch(rendered[0], /Ice Mines|team-total|score-bans/);
+  assert.equal(calls.length,3);
+  for (const rows of [[], [event,event], [{...event,match_id:3}], [{...event,player_id:99}],
+      [{...event,source:'archive'}], [{...event,dodged:true}], [{...event,task_force:null}]]) {
+    assert.equal((await visit({mctsRead:adapter(rows)})).rendered.length,0);
+  }
+  for (const owner of [null,{...profile,player:{...profile.player,privacy_flag:1}},
+      {...profile,player:{...profile.player,id:99}}, {...profile,provisional:false}]) {
+    assert.equal((await visit({mctsRead:adapter([event],owner)})).rendered.length,0);
+  }
+  for (const query of ['', '?player=42&player=7','?player=0','?player=42&reference=tempest']) {
+    calls.length=0;
+    assert.equal((await visit({query,mctsRead:adapter([event])})).rendered.length,0);
+    assert.equal(calls.length,1);
+  }
+  for (const failure of [{status:401},{status:403},{status:429},{status:503,code:'MCTS_RESULT_UNAVAILABLE'},
+       {status:503,code:error.code,data:{reason:'source_private_profile'}}]) {
+    calls.length=0;
+    assert.equal((await visit({mctsRead:adapter([event],profile,failure)})).rendered.length,0);
+    assert.equal(calls.length,1);
+  }
+});
+
 test('a verified history-only board keeps its map without inventing a team total or bans', async () => {
   const { rendered } = await visit({response: observedResult({map:'Stone Keep (Night)'})});
   assert.equal(rendered.length, 1);

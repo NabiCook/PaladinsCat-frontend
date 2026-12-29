@@ -257,6 +257,21 @@
         if(!current())return;
         const {raw,error}=response;
         if(error){
+          // Some custom games have fewer than ten participants. The public API
+          // declines that roster, but can still serve the owner's exact event.
+          const live = window.DiscoveryApi?.mctsRead;
+          if (preview && live && player && !params.has('reference') && params.getAll('player').length === 1 &&
+              error.status === 503 && error.code === 'MCTS_RELAY_UNAVAILABLE' && !error.data?.reason) {
+            const { mctsPlayer, mctsPlayerMatches, mctsHistory } = window.DiscoveryArchive;
+            const [summaryProfile, rows] = await Promise.all([
+              live(get, mctsPlayer(player)),
+              live(get, mctsPlayerMatches(player, 50, 0)),
+            ]);
+            if (!current()) return;
+            const summary = mctsHistory(rows, player).find(row => String(row.match_id) === id);
+            if (summaryProfile && summary?.task_force && !summary.dodged &&
+                await matchSummary(output, {summary, summaryProfile}, player, id, identity, current, () => void load())) return;
+          }
           if(preview && !reference && (player || !params.has('player')) && error.status===502 &&
              error.data?.summary && error.data.reason!=='source_private_profile' &&
              await matchSummary(output,error.data,player,id,identity,current,()=>void load()))return;
