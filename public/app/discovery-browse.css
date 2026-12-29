@@ -21,7 +21,9 @@
 .match-detail-section { margin:18px 0; }
 .match-detail-section > h2 { margin:0 0 12px; font-size:18px; font-weight:650; }
 .match-builds > .discovery-copy { margin:0 0 16px; }
-.match-build-head,.match-build-summary { display:grid; grid-template-columns:minmax(180px,1fr) minmax(220px,1.35fr) minmax(180px,1fr); gap:16px; align-items:center; }
+/* Keep five 38px cards and two items per line, using the existing 6px asset gaps.
+   Reserve 214px + 82px and both 16px grid gaps before sizing the player column. */
+.match-build-head,.match-build-summary { display:grid; grid-template-columns:minmax(min(180px,100% - 328px),1fr) minmax(214px,1.35fr) minmax(82px,1fr); gap:16px; align-items:center; }
 .match-build-head { padding:10px 42px 10px 12px; color:var(--secondary); font-size:12px; font-weight:600; border-bottom:1px solid var(--pc-glass-border); }
 .match-build-row { border-bottom:1px solid var(--pc-glass-border); }
 .match-build-row:last-child { border-bottom:0; }
