@@ -20,7 +20,6 @@ test("fetchMatchDetail returns recovering state on 202 MATCH_RECOVERY_IN_PROGRES
   const recoveryBody = {
     error: {
       code: "MATCH_RECOVERY_IN_PROGRESS",
-      message: "Recovery in progress",
       match_id: 12345,
       retry_after_ms: 3000,
     },
@@ -28,22 +27,12 @@ test("fetchMatchDetail returns recovering state on 202 MATCH_RECOVERY_IN_PROGRES
 
   const fn = isolatedApi("fetchMatchDetail", {
     fetchJson: async () => recoveryBody,
-    parseMatchRecoveryInProgress: (body: unknown, matchId: number) => {
-      if (!body || typeof body !== "object") return null;
-      const error = (body as { error?: { code?: string; retry_after_ms?: unknown; match_id?: unknown } }).error;
-      if (!error || typeof error !== "object") return null;
-      if (error.code !== "MATCH_RECOVERY_IN_PROGRESS") return null;
-      const retryAfterMs = Number(error.retry_after_ms);
-      const matchIdValue = Number(error.match_id);
-      return {
-        status: "recovering" as const,
-        retryAfterMs: Number.isFinite(retryAfterMs) && retryAfterMs > 0 ? retryAfterMs : 2000,
-        matchId: Number.isFinite(matchIdValue) && matchIdValue > 0 ? matchIdValue : matchId,
-      };
-    },
+    parseMatchRecoveryInProgress: isolatedApi("parseMatchRecoveryInProgress", {
+      MATCH_RECOVERY_DEFAULT_RETRY_MS: 2000,
+    }),
     deriveMissingMatchCreditRates: (value: unknown) => value,
     ApiRequestError: class extends Error {
-      constructor(message: string, status?: number, details?: any) {
+      constructor(message: string, status?: number, details?: object) {
         super(message);
         Object.assign(this, details);
       }
@@ -51,10 +40,7 @@ test("fetchMatchDetail returns recovering state on 202 MATCH_RECOVERY_IN_PROGRES
   });
 
   const result = await fn(12345, {});
-  assert.ok(result);
-  assert.equal((result as any).status, "recovering");
-  assert.equal((result as any).retryAfterMs, 3000);
-  assert.equal((result as any).matchId, 12345);
+  assert.deepEqual(result, { status: "recovering", retryAfterMs: 3000, matchId: 12345 });
 });
 
 test("fetchMatchDetail returns match data on success", async () => {
@@ -76,7 +62,7 @@ test("fetchMatchDetail returns match data on success", async () => {
 
   const result = await fn(12345, {});
   assert.ok(result);
-  assert.equal((result as any).match.match_id, 12345);
+  assert.equal((result as { match: { match_id: number } }).match.match_id, 12345);
 });
 
 test("fetchMatchDetail returns null on empty matches array", async () => {
