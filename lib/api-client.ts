@@ -8563,14 +8563,73 @@ export async function fetchNonrankedDroppedMatches(params?: {
 }
 
 /**
+ * Server-directed recovery-in-progress result for a match detail read.
+ *
+ * The backend answers a cold match read with HTTP 202 while recovery runs;
+ * callers must poll the same endpoint after `retryAfterMs` instead of
+ * surfacing a retry button or treating the response as an error.
+ * refs: GET /matches/{id} · documents/02-technical/api/paladinscat-api-internal.md
+ */
+export interface MatchRecoveryInProgress {
+  status: 'recovering';
+  retryAfterMs: number;
+  matchId: number;
+}
+
+/** Default poll interval when the backend omits `retry_after_ms` in a recovery response. · refs: none */
+export const MATCH_RECOVERY_DEFAULT_RETRY_MS = 2_000;
+
+/** Parse a 202 MATCH_RECOVERY_IN_PROGRESS response body into the typed polling result.
+ * I/O: in (body: unknown, matchId: number) -> out MatchRecoveryInProgress | null (null when the body is not that contract).
+ * refs: GET /matches/{id} · lib/match-recovery.ts
+ */
+export function parseMatchRecoveryInProgress(body: unknown, matchId: number): MatchRecoveryInProgress | null {
+  if (!body || typeof body !== 'object') return null;
+  const error = (body as { error?: unknown }).error;
+  if (!error || typeof error !== 'object') return null;
+  const candidate = error as { code?: unknown; retry_after_ms?: unknown; match_id?: unknown };
+  if (candidate.code !== 'MATCH_RECOVERY_IN_PROGRESS') return null;
+  const retryAfterMs = Number(candidate.retry_after_ms);
+  const matchIdValue = Number(candidate.match_id);
+  return {
+    status: 'recovering',
+    retryAfterMs: Number.isFinite(retryAfterMs) && retryAfterMs > 0 ? retryAfterMs : MATCH_RECOVERY_DEFAULT_RETRY_MS,
+    matchId: Number.isFinite(matchIdValue) && matchIdValue > 0 ? matchIdValue : matchId,
+  };
+}
+
+/**
  * Fetch match detail data for client consumers.
  *
+ * A 202 MATCH_RECOVERY_IN_PROGRESS response resolves to the typed
+ * `{ status: 'recovering', retryAfterMs, matchId }` result so callers can
+ * poll instead of dead-ending on retry. Uncaught network/API errors still
+ * reject the returned promise.
  * refs: none
- * Request `GET '/matches/${matchId}'` through the shared API transport. Uncaught network/API errors reject the returned promise.
- * I/O types: `matchId: number -> Promise<MatchDetailWithBans | null>`.
+ * I/O types: `matchId: number -> Promise<MatchDetailWithBans | MatchRecoveryInProgress | null>`.
  */
-export async function fetchMatchDetail(matchId: number, options?: { older?: boolean; signal?: AbortSignal }): Promise<MatchDetailWithBans | null> {
-  const raw = await fetchJson<{
+export async function fetchMatchDetail(matchId: number, options?: { older?: boolean; signal?: AbortSignal }): Promise<MatchDetailWithBans | MatchRecoveryInProgress | null> {
+  // The shared transport resolves every 2xx response — including the 202
+  // recovery sentinel — to the parsed body, so the documented recovery
+  // contract is checked on the resolved value and never surfaces as an error.
+  const raw = await fetchJson<unknown>(
+    `${options?.older ? '/archive' : ''}/matches/${matchId}`,
+    { timeoutMs: options?.older ? 30_000 : 130_000, retries: 0, signal: options?.signal },
+  );
+
+  // Check for 202 MATCH_RECOVERY_IN_PROGRESS response.
+  const recovery = parseMatchRecoveryInProgress(raw, matchId);
+  if (recovery) return recovery;
+
+  // For success responses with match data, parse the matches array.
+  if (!raw || typeof raw !== 'object' || !('matches' in raw)) {
+    throw new ApiRequestError('Match detail response was invalid.', undefined, {
+      kind: 'invalid-response',
+      code: 'MATCH_DETAIL_INVALID',
+    });
+  }
+
+  const matchRaw = raw as {
     matches: MatchDetailWithBans[];
     count: number;
     notFound?: number[];
@@ -8579,18 +8638,15 @@ export async function fetchMatchDetail(matchId: number, options?: { older?: bool
     dataStatus?: MatchDataStatus;
     dataHash?: string;
     access?: MatchDetailAccess;
-  }>(
-    `${options?.older ? '/archive' : ''}/matches/${matchId}`,
-    { timeoutMs: options?.older ? 30_000 : 130_000, retries: 0, signal: options?.signal },
-  );
-  if (raw.matches.length === 0) return null;
-  const detail = raw.matches[0];
+  };
+  if (matchRaw.matches.length === 0) return null;
+  const detail = matchRaw.matches[0];
   return deriveMissingMatchCreditRates({
     ...detail,
-    storageStatus: detail.storageStatus ?? raw.storageStatus ?? raw.storage_status,
-    dataStatus: detail.dataStatus ?? raw.dataStatus,
-    dataHash: detail.dataHash ?? raw.dataHash,
-    access: detail.access ?? raw.access,
+    storageStatus: detail.storageStatus ?? matchRaw.storageStatus ?? matchRaw.storage_status,
+    dataStatus: detail.dataStatus ?? matchRaw.dataStatus,
+    dataHash: detail.dataHash ?? matchRaw.dataHash,
+    access: detail.access ?? matchRaw.access,
   });
 }
 

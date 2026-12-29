@@ -1,3 +1,7 @@
 {
-  "matches.freeLookupsRemaining": "You have {count} free match lookups remaining today."
+  "matches.freeLookupsRemaining": "You have {count} free match lookups remaining today.",
+  "matches.recoveringMatchData": "Recovering match data…",
+  "matches.recoveryPolling": "Poll {count} of 15",
+  "matches.recoveryStillInProgress": "Still recovering",
+  "matches.refreshMatchData": "Refresh match data"
 }

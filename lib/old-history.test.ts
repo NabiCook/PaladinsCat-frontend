@@ -41,7 +41,7 @@ test("broken image falls back once", () => {
 test("detail requests retain explicit source after a failed attempt", async () => {
   const paths: string[] = [];
   let fail = true;
-  const fn = isolated("fetchMatchDetail", { fetchJson: async (path: string) => { paths.push(path); if (fail) { fail = false; throw new Error("temporary"); } return { matches: [{ match: {}, players: [] }] }; }, deriveMissingMatchCreditRates: (value: unknown) => value });
+  const fn = isolated("fetchMatchDetail", { fetchJson: async (path: string) => { paths.push(path); if (fail) { fail = false; throw new Error("temporary"); } return { matches: [{ match: {}, players: [] }] }; }, deriveMissingMatchCreditRates: (value: unknown) => value, parseMatchRecoveryInProgress: () => null, ApiRequestError: class extends Error {} });
   await assert.rejects(fn(42, { older: true }), /temporary/);
   await fn(42, { older: true });
   await fn(42);

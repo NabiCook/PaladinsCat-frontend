@@ -32,6 +32,7 @@ import {
   type MatchFact,
   type MatchFactPlayer,
   type MatchPlayerDetail,
+  type MatchRecoveryInProgress,
   type RatingSnapshot,
 } from "@/lib/api-client";
 import {
@@ -204,11 +205,18 @@ export default function MatchDetailPage({ initialMatch = null, initialOlder = fa
   const [retryableError, setRetryableError] = useState(true);
   const [reloadKey, setReloadKey] = useState(0);
   const [olderMatch, setOlderMatch] = useState(initialOlder);
+  const [recovering, setRecovering] = useState<MatchRecoveryInProgress | null>(null);
+  const [pollCount, setPollCount] = useState(0);
   const archiveRequest = useRef<AbortController | null>(null);
+  const recoveryPollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const accessScope = user?.linkedPlayerId != null ? "verified" : user ? "account" : "guest";
 
   async function loadOlderMatch() {
     archiveRequest.current?.abort();
+    if (recoveryPollTimer.current) {
+      clearTimeout(recoveryPollTimer.current);
+      recoveryPollTimer.current = null;
+    }
     const controller = new AbortController();
     archiveRequest.current = controller;
     setOlderMatch(true);
@@ -216,9 +224,16 @@ export default function MatchDetailPage({ initialMatch = null, initialOlder = fa
     setError(null);
     setRetryableError(true);
     setMatch(null);
+    setRecovering(null);
+    setPollCount(0);
     try {
       const detail = await fetchArchivedMatchDetail(Number(matchId), controller.signal);
       if (controller.signal.aborted) return;
+      if (detail && 'status' in detail) {
+        // Archive reads can also enter recovery; poll it the same way.
+        setRecovering(detail);
+        return;
+      }
       if (!detail) { setError(t("history.noOlderMatches")); return; }
       const currentMatch = await withCurrentStoredModeration(detail).catch(() => detail);
       if (controller.signal.aborted) return;
@@ -257,6 +272,8 @@ export default function MatchDetailPage({ initialMatch = null, initialOlder = fa
       }
       setLoading(true);
       setError(null);
+      setRecovering(null);
+      setPollCount(0);
       // v11 invalidates cached rows from the pre-complete-payload fanout path.
       const cacheKey = matchResultCacheKey(accessScope, numericMatchId, initialOlder);
       try {
@@ -277,6 +294,14 @@ export default function MatchDetailPage({ initialMatch = null, initialOlder = fa
         // request-time /matches/fact or /ratings/snapshots fanout here.
         const detailResult = await fetchMatchDetail(numericMatchId, { older: initialOlder });
         if (cancelled) return;
+
+        // Handle recovery-in-progress state (202 MATCH_RECOVERY_IN_PROGRESS).
+        if (detailResult && 'status' in detailResult) {
+          setRecovering(detailResult);
+          setLoading(false);
+          return;
+        }
+
         if (!detailResult) {
           setError(initialOlder ? t("history.noOlderMatches") : t("generated.matches.matchDetailsUnavailable"));
           return;
@@ -284,6 +309,7 @@ export default function MatchDetailPage({ initialMatch = null, initialOlder = fa
         const currentMatch = await withCurrentStoredModeration(detailResult).catch(() => detailResult);
         if (cancelled) return;
         setMatch(currentMatch);
+        setRecovering(null);
         const factResult = embeddedFact(detailResult);
         const snapResult = embeddedSnapshots(detailResult);
         setFact(factResult);
@@ -306,8 +332,68 @@ export default function MatchDetailPage({ initialMatch = null, initialOlder = fa
     }
 
     load();
-    return () => { cancelled = true; archiveRequest.current?.abort(); };
+    return () => {
+      cancelled = true;
+      archiveRequest.current?.abort();
+      if (recoveryPollTimer.current) {
+        clearTimeout(recoveryPollTimer.current);
+        recoveryPollTimer.current = null;
+      }
+    };
   }, [accessScope, authLoading, initialMatch, initialOlder, matchId, reloadKey, t]);
+
+  // Poll for match recovery when the backend returns 202 MATCH_RECOVERY_IN_PROGRESS.
+  // Cap at 15 polls (~30s at the default 2s interval) before offering a single
+  // user-initiated refresh. Terminal 404/409 outcomes never auto-retry.
+  useEffect(() => {
+    if (!recovering) return;
+
+    const MAX_POLLS = 15;
+    if (pollCount >= MAX_POLLS) {
+      // Poll cap reached: stop auto-polling; the UI offers one manual refresh.
+      return;
+    }
+
+    const pollInterval = recovering.retryAfterMs > 0 ? recovering.retryAfterMs : 2000;
+    recoveryPollTimer.current = setTimeout(async () => {
+      const numericMatchId = parseInt(matchId, 10);
+      try {
+        const result = await fetchMatchDetail(numericMatchId, { older: initialOlder });
+
+        if (result && 'status' in result && result.status === 'recovering') {
+          // Still recovering: increment poll count; the effect reschedules.
+          setPollCount(count => count + 1);
+          setRecovering(result);
+          return;
+        }
+        if (result && !('status' in result)) {
+          // Match data arrived: render it and stop polling.
+          const currentMatch = await withCurrentStoredModeration(result).catch(() => result);
+          setMatch(currentMatch);
+          setFact(embeddedFact(result));
+          setSnapshots(embeddedSnapshots(result));
+          setRecovering(null);
+          setLoading(false);
+          return;
+        }
+        // null (empty) during recovery: keep polling within the cap.
+        setPollCount(count => count + 1);
+      } catch (err: unknown) {
+        // Terminal or transport error during a poll: surface it once, no auto-retry.
+        setRetryableError(false);
+        setError(formatApiErrorMessage(err, t, t("generated.app.matches.[id].page.failedtoloadmatch")));
+        setRecovering(null);
+        setLoading(false);
+      }
+    }, pollInterval);
+
+    return () => {
+      if (recoveryPollTimer.current) {
+        clearTimeout(recoveryPollTimer.current);
+        recoveryPollTimer.current = null;
+      }
+    };
+  }, [recovering, matchId, initialOlder, pollCount, t]);
 
   useEffect(() => {
     if (loading || !match) return;
@@ -381,6 +467,46 @@ export default function MatchDetailPage({ initialMatch = null, initialOlder = fa
     factData: factMap.get(String(p.player_id)),
     profileData: storedProfileForMatch(p),
   }));
+
+  // Render recovery-in-progress state with polling indicator. Recovery replaces
+  // the page body; no retry button is offered while recovery is in progress.
+  // Checked before the skeleton so a slow first paint never masks the waiting state.
+  if (recovering && !match) {
+    const pollLimitReached = pollCount >= 15;
+    return (
+      <div className="space-y-4">
+        <div className="pc-card flex min-h-40 flex-col items-center justify-center px-5 py-10 text-center" role="status" aria-live="polite">
+          <div className="mb-3 h-7 w-7 animate-spin rounded-full border-2 border-pc-accent border-t-transparent" aria-hidden="true" />
+          <h2 className="text-sm font-semibold text-pc-text">
+            {pollLimitReached ? t("matches.recoveryStillInProgress") : t("matches.recoveringMatchData")}
+          </h2>
+          {!pollLimitReached && (
+            <p className="mt-1 max-w-md text-xs leading-relaxed text-pc-text-muted">
+              {t("matches.recoveryPolling", { count: pollCount })}
+            </p>
+          )}
+          {pollLimitReached && (
+            <button
+              type="button"
+              className="pc-btn-secondary mt-4 inline-flex items-center gap-2 text-sm"
+              onClick={() => {
+                setPollCount(0);
+                setRecovering(null);
+                setReloadKey((key) => key + 1);
+              }}
+            >
+              {t("matches.refreshMatchData")}
+            </button>
+          )}
+        </div>
+        <ContextBackLink
+          fallbackHref="/matches"
+          label={t("generated.matches.backToMatches")}
+          className="mt-4 text-pc-accent hover:underline"
+        />
+      </div>
+    );
+  }
 
   /* ── Skeleton ── */
   if (loading) {
