@@ -49,7 +49,7 @@ test("query parser is absent or every installed consumer enforces its comma-arra
 });
 
 test("runtime dependencies include the advisory fixes", () => {
-  assert.ok(semver.gte(require("next/package.json").version, "16.4.1"));
+  assert.ok(semver.gte(require("next/package.json").version, "16.5.2"));
   assert.ok(semver.gte(sharp.versions.sharp, "0.35.5"));
   assert.ok(semver.gte(sharp.versions.heif, "1.23.2"));
   assert.ok(semver.satisfies(matterRequire("js-yaml/package.json").version, ">=3.15.2 <4"));
@@ -82,7 +82,7 @@ test("Next optimizes PNG and AVIF with the patched decoder", { timeout: 10000 },
   const source = { create: { width: 8, height: 8, channels: 3, background: "#336699" } };
   const png = await sharp(source).png().toBuffer();
   const avif = await sharp(source).avif().toBuffer();
-  const { getSharp, optimizeImage } = nextRequire("next/dist/server/image-optimizer/transform");
+  const { getSharp, optimizeImage } = nextRequire("next/dist/server/image-optimizer/sharp");
   const optimizerSharp = getSharp(2);
   assert.equal(optimizerSharp, sharp);
   const result = await optimizeImage({
