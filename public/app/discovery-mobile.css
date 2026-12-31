@@ -47,7 +47,7 @@
   :is(.players-cheater-reason,.players-directory-subline,.players-saved-deck:not([data-image-export="true"]) .players-saved-deck-player) { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
   :is(.players-hub-header,.community-header,.site-header,.stats-header) h1 { overflow-wrap: anywhere; }
   :is(.card-heading h2,.panel-heading h2) { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-  .hero h1, .home-banner-demo h2 { font-size: clamp(32px, 10vw, 46px); overflow-wrap: anywhere; }
+  .hero h1 { font-size: clamp(32px, 10vw, 46px); overflow-wrap: anywhere; }
   .community-list-toolbar-search { grid-template-columns: minmax(0, 1fr); }
   .community-create { white-space: normal; }
   .community-metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); }
