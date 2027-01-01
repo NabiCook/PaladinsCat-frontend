@@ -144,7 +144,7 @@
   }
   function historyControl(ctx,id) {
     const details=n('details','players-section');details.append(n('summary','players-inline-link',tr('common.nameHistory.history','Name history')));const output=n('div');details.append(output);ctx.body.append(details);
-    if(mctsMode()){output.append(paragraph(previewUnavailable('history')));return;}
+    if(isolatedPreview()){output.append(paragraph(previewUnavailable('history')));return;}
     let pageNumber=1,working=false,started=false,entries=[];
     async function load(){if(working)return;working=true;state(output,tr('common.nameHistory.loading','Loading name history…'));try{const data=rows(await App.request('/player-ext/name-history/'+id+'?page='+pageNumber+'&perPage=20'));if(!active(ctx))return;entries.push(...data);output.replaceChildren();table(output,[tr('generated.champions.name',ui('generated.champions.name','Name')),tr('generated.players.firstObserved','Observed from'),tr('generated.players.lastObserved','Last seen')],entries.map(row=>[row.name,date(row.used_from),date(row.used_to)]),tr('common.nameHistory.title','Name history'));if(data.length===20)output.append(button(tr('common.nameHistory.more','Show more'),()=>{pageNumber++;void load();}));}catch(error){if(active(ctx))failure(output,error,load);}finally{working=false;}}
     details.addEventListener('toggle',()=>{if(details.open&&!started){started=true;void load();}});
@@ -183,7 +183,7 @@
   }
   async function playerActions(ctx,id,player,isPrivate=false) {
     const details=n('details','players-section'),controls=n('div','players-controls pc-overlay-panel pc-glass-subtle pc-card-flush pc-overlay-menu'),dialog=profileDialog(ctx,tr('generated.players.actions','Actions')),editor=dialog.content;details.append(n('summary','players-inline-link',tr('generated.players.actions','Actions')),controls);ctx.body.append(details);profileActionMenu(ctx,details,controls);
-    if(mctsMode()){controls.append(paragraph(previewUnavailable('actions')));return;}
+    if(isolatedPreview()){controls.append(paragraph(previewUnavailable('actions')));return;}
     const actionButton=(label,action)=>{const control=button(label,action);control.classList.replace('reference-filter','pc-btn-ghost');return control;};
     let user;try{user=await session();}catch(error){if(active(ctx))failure(controls,error);return;}if(!active(ctx))return;
     const types=isPrivate?['suspicious']:['suspicious','weirdo','hall_of_fame','dropper','afk_wintrade'];if(permitted(user,'approved'))types.push('cheater');if(!isPrivate&&permitted(user,'admin'))types.push('exploiter');
@@ -213,9 +213,14 @@
   async function profileControls(ctx,id,raw,player) {
     const identity=n('section','players-panel players-profile-hero'),person=n('div','players-profile-person'),art=n('div','players-profile-art'),copy=n('div','players-profile-copy'),toolbar=n('div','players-controls players-profile-toolbar');const nameLine=n('div','players-profile-name-line');nameLine.append(ctx.main.querySelector('h1'));const platform=String(player.platform||'').toLowerCase().replace(/[\s_-]+/g,'');const platformFile=platform.includes('steam')?'Steam':platform.includes('epic')?'Epic_Games':platform.includes('playstation')||['psn','ps4','ps5'].includes(platform)?'PlayStation':platform.includes('xbox')?'Xbox':platform.includes('hirez')||platform==='pc'?'HiRez_PC':null;if(platformFile){const icon=n('img','players-profile-platform');icon.src='/images/icons/platform/Platform_'+platformFile+'.avif';icon.alt=player.platform;nameLine.prepend(icon);}copy.append(nameLine);void identityArt(ctx,art,player,mctsMode()?player.avatar_id:null);if(player.title)copy.append(profileTitle(player.title));if(player.personal_status_message)copy.append(paragraph(player.personal_status_message));if(player.loading_frame)copy.append(paragraph(player.loading_frame));person.append(art,copy);identity.append(person,toolbar);
     const status=raw.presence,statusKeys=['offline','lobby','selection','match','online','unknown'];const presence=n('span','players-meta',status?tr('common.playerPresence.'+(statusKeys[status.status]||'unknown'),status.status_string||'Unknown'):tr('common.playerPresence.unavailable','Presence unavailable'));presence.title=raw.statusRefresh?.error||'';presence.setAttribute('role','status');toolbar.append(presence);
-    const currentFeedback=profileDialog(ctx,tr('generated.players.current','Current')),notice=currentFeedback.content;const current=button(tr('generated.players.current','Current'),async()=>{if(current.disabled)return;currentFeedback.open(current);current.disabled=true;state(notice,tr('generated.players.loading','Loading…'));try{const data=await App.request('/live/players/'+id+'?refresh=true',{timeoutMs:60000});if(!active(ctx))return;notice.replaceChildren();if(data.error)notice.append(paragraph(data.error));else if(data.pending)notice.append(paragraph(tr('generated.players.loading','Loading…')));else if(!data.match)notice.append(paragraph(tr('generated.players.notInALiveMatch','Not in a live match')));else{notice.append(link(tr('generated.players.matchValue1','Match {value1}',{value1:data.match.match_id}),'/matches/'+data.match.match_id),paragraph([data.match.map,data.match.status].filter(Boolean).join(' · ')));table(notice,[tr('generated.players.player','Player'),tr('generated.players.team','Team'),tr('generated.players.champion',ui('generated.players.champion','Champion')),tr('generated.players.level','Level'),tr('generated.players.rating','ELO')],(data.players||[]).map(row=>[positive(row.player_id)?playerLink({id:row.player_id,name:row.player_name||ui('generated.players.player','Player')+' '+row.player_id},'/players/'+row.player_id):row.player_name||tr('generated.players.privateAccount','Private account'),fmt(row.task_force),row.champion_name||'—',fmt(row.profile_level??row.account_level),fmt(row.queue_elo)]));}}catch(error){if(active(ctx))failure(notice,error);}finally{current.disabled=false;}});current.dataset.profileCurrent='';toolbar.append(current);
+    const currentFeedback=profileDialog(ctx,tr('generated.players.current','Current')),notice=currentFeedback.content;const current=button(tr('generated.players.current','Current'),async()=>{if(current.disabled)return;currentFeedback.open(current);current.disabled=true;state(notice,tr('generated.players.loading','Loading…'));try{const data=await App.request('/live/players/'+id+(mctsMode()?'?source=mcts':'?refresh=true'),{timeoutMs:60000});if(!active(ctx))return;notice.replaceChildren();if(data.source==='mcts'&&String(data.player_id)===String(id)&&[0,4].includes(data.presence?.status)){
+        const label=tr('common.playerPresence.'+statusKeys[data.presence.status],data.presence.status_string);
+        presence.textContent=label;
+        notice.append(paragraph(label));
+        if(data.presence.status===4)notice.append(paragraph(tr('generated.players.current','Current')+' · '+tr('discovery.players.operationUnavailable','Unavailable on this relay')));
+      }else if(data.error)notice.append(paragraph(data.error));else if(data.pending)notice.append(paragraph(tr('generated.players.loading','Loading…')));else if(!data.match)notice.append(paragraph(tr('generated.players.notInALiveMatch','Not in a live match')));else{notice.append(link(tr('generated.players.matchValue1','Match {value1}',{value1:data.match.match_id}),'/matches/'+data.match.match_id),paragraph([data.match.map,data.match.status].filter(Boolean).join(' · ')));table(notice,[tr('generated.players.player','Player'),tr('generated.players.team','Team'),tr('generated.players.champion',ui('generated.players.champion','Champion')),tr('generated.players.level','Level'),tr('generated.players.rating','ELO')],(data.players||[]).map(row=>[positive(row.player_id)?playerLink({id:row.player_id,name:row.player_name||ui('generated.players.player','Player')+' '+row.player_id},'/players/'+row.player_id):row.player_name||tr('generated.players.privateAccount','Private account'),fmt(row.task_force),row.champion_name||'—',fmt(row.profile_level??row.account_level),fmt(row.queue_elo)]));}}catch(error){if(active(ctx))failure(notice,error);}finally{current.disabled=false;}});current.dataset.profileCurrent='';toolbar.append(current);
     if(mctsMode()){
-      current.disabled=true;
+      current.disabled=isolatedPreview();
       const refresh=button(tr('generated.players.refresh','Refresh'),()=>{if(active(ctx))void showProfile(ctx.mctsPath,[null,id,ctx.mctsChild]);});
       refresh.dataset.profileRefresh='';
       toolbar.append(refresh);
@@ -234,7 +239,7 @@
     const kind=url.searchParams.get('relationship')==='Blocked'?'Blocked':'Friend',controls=n('div','players-profile-segment');
     controls.append(n('span','players-meta',tr('playerFriends.title','Friends')));
     for(const [value,label] of [['Friend',tr('playerFriends.title','Friends')],['Blocked',tr('playerFriends.blocked','Blocked')]]){const b=button(label,()=>App.navigate('/players/'+id+'/friends?relationship='+value));b.classList.toggle('is-active',kind===value);b.setAttribute('aria-pressed',String(kind===value));controls.append(b);}ctx.body.append(controls);
-    let data;try{data=await App.request('/players/'+id+'/friends?refresh=true',{timeoutMs:30000});}catch(error){if(error.code!=='REMOTE_LOOKUP_NOT_AVAILABLE')throw error;data=await App.request('/players/'+id+'/friends',{timeoutMs:30000});}
+    let data;try{data=await App.request('/players/'+id+'/friends'+(mctsMode()?'':'?refresh=true'),{timeoutMs:30000});}catch(error){if(error.code!=='REMOTE_LOOKUP_NOT_AVAILABLE')throw error;data=await App.request('/players/'+id+'/friends',{timeoutMs:30000});}
     if(!active(ctx))return;if(!Array.isArray(data.friends)||!['ready','private','unavailable'].includes(data.status))throw Error('Invalid friends response');
     const section=panel();section.classList.add('players-friends-panel');ctx.body.append(section);
     if(data.status==='private'){section.append(paragraph(tr('playerFriends.private','This friend list is private.')));return;}
@@ -720,7 +725,7 @@
   }
   function profileMatchQueue(row) {const box=n('div','players-match-queue'),mode=mctsMode()?historyQueueName(row):Number(row.queue_id)===486?tr('generated.players.ranked','Ranked'):row.queue_id?tr('generated.players.casual','Casual'):tr('generated.players.unknown','Unknown'),map=profileMatchMap(row);box.append(n('span','',mode),n('span','players-meta',map));box.lastChild.title=map;return box;}
   function profileMatchPath(row,older) {
-    const query=mctsMode()&&positive(row.player_id)?'?player='+row.player_id:older?'?source=archive':'';
+    const query=mctsMode()&&positive(row.player_id)&&(!older||isolatedPreview())?'?player='+row.player_id:older?'?source=archive':'';
     return '/matches/'+row.match_id+query;
   }
   function profileMatchMobile(entries,older) {
@@ -733,18 +738,17 @@
   function profileRecentMatches(ctx,id,mcts=false,initialPage=null) {
     const section=n('section','players-profile-recent'),title=n('h2','players-section-title',tr('generated.players.recentMatches','Recent matches')),sources=n('div','players-controls'),output=n('div'),controls=n('div','players-profile-match-controls');section.append(title,sources,output,controls);let pageNumber=1;const limit=25;let older=false;let seeded=initialPage==null;
     const recent=button(mctsMode()?tr('generated.players.recentMatches','Recent matches'):tr('history.recent','Past 30 days'),()=>{older=false;pageNumber=1;void load();}),past=button(tr('history.loadOlderMatches','Load older matches'),()=>{older=true;pageNumber=1;void load();});sources.append(recent,past,link(tr('generated.stats.playerCharts','Player charts'),'/stats/player/'+id+'/charts','players-inline-link'));
-    if(window.DiscoveryApi?.mctsRead)past.disabled=true;
-    const loader=window.DiscoveryArchive.createLoader({request:mctsMode()?async path=>publicRead(await previewRead(path),id):App.request,current:()=>active(ctx),changed:async result=>{
-      output.setAttribute('aria-busy',String(result.status==='loading'));recent.disabled=result.status==='loading';past.disabled=!!window.DiscoveryApi?.mctsRead||result.status==='loading';recent.setAttribute('aria-pressed',String(!older));past.setAttribute('aria-pressed',String(older));title.textContent=older?tr('history.older','Older'):tr('generated.players.recentMatches','Recent matches');controls.replaceChildren();
+    const loader=window.DiscoveryArchive.createLoader({request:mctsMode()?async path=>path.startsWith('/archive/')&&!isolatedPreview()?App.request(path):publicRead(await previewRead(path),id):App.request,current:()=>active(ctx),changed:async result=>{
+      output.setAttribute('aria-busy',String(result.status==='loading'));recent.disabled=result.status==='loading';past.disabled=result.status==='loading';recent.setAttribute('aria-pressed',String(!older));past.setAttribute('aria-pressed',String(older));title.textContent=older?tr('history.older','Older'):tr('generated.players.recentMatches','Recent matches');controls.replaceChildren();
       if(result.status==='loading'){state(output,tr('generated.players.loading','Loading…'));return;}
       if(result.status==='error'){if(mctsMode()&&previewDenied(result.error)){clearPreview(ctx,id,result.error);return;}failure(output,result.error,()=>loader.retry());return;}
       if(result.status!=='ready')return;
-      let rawEntries;try{rawEntries=mctsMode()?recentRows(result.data,id,await championReferences().catch(()=>null),ctx.mctsIdentity.match_metrics):mcts?window.DiscoveryArchive.mctsHistory(result.data,id):rows(result.data);}catch(error){failure(output,error,()=>loader.retry());return;}if(!active(ctx)||loader.snapshot()!==result)return;let references=null;if(rawEntries.some(row=>!row.champion_name&&positive(row.champion_id))){try{references=await championReferences();}catch{}if(!active(ctx)||loader.snapshot()!==result)return;}const entries=[...new Map(rawEntries.map(row=>[String(row.match_id),references&&!row.champion_name?championIdentity(row,references):row])).values()];output.replaceChildren();
+      let rawEntries;try{rawEntries=mctsMode()&&!older?recentRows(result.data,id,await championReferences().catch(()=>null),ctx.mctsIdentity.match_metrics):mcts?window.DiscoveryArchive.mctsHistory(result.data,id):rows(result.data);}catch(error){failure(output,error,()=>loader.retry());return;}if(!active(ctx)||loader.snapshot()!==result)return;let references=null;if(rawEntries.some(row=>!row.champion_name&&positive(row.champion_id))){try{references=await championReferences();}catch{}if(!active(ctx)||loader.snapshot()!==result)return;}const entries=[...new Map(rawEntries.map(row=>[String(row.match_id),references&&!row.champion_name?championIdentity(row,references):row])).values()];output.replaceChildren();
       if(!entries.length)output.append(paragraph(older?tr('history.noOlderMatches','No older matches found.'):tr('generated.players.noMatchesRecordedYet','No matches recorded yet.')));
       else table(output,[tr('generated.players.match.0335207','Match'),tr('generated.players.flags','Flags'),tr('generated.players.champion','Champion'),tr('generated.players.queue','Queue'),tr('common.playerChampions.killsShort','K'),tr('common.playerChampions.deathsShort','D'),tr('common.playerChampions.assistsShort','A'),'KDA',tr('generated.players.result','Result'),tr('generated.players.time','Time'),tr('generated.players.played','Played')],entries.map(row=>[positive(row.match_id)?link('#'+String(row.match_id),profileMatchPath(row,older&&!mcts)):fmt(row.match_id),profileMatchFlags(row),profileChampionCell(row),profileMatchQueue(row),fmt(row.kills),fmt(row.deaths),fmt(row.assists),profileMatchKda(row),profileMatchResult(row),profileMatchClock(row.duration_seconds),date(row.entry_datetime)]),tr('generated.players.recentMatches','Recent matches'));
       if(entries.length)output.append(profileMatchMobile(entries,older&&!mcts));
-      if(!mctsMode()&&window.DiscoveryPlayerName?.mountMatchTags)output.querySelectorAll('.players-profile-match-flags').forEach(group=>window.DiscoveryPlayerName.mountMatchTags(group,group._performanceTags));
-      const info=n('span','players-meta',tr('generated.players.page','Page')+' '+pageNumber+' · '+entries.length+' '+tr('generated.players.paginationShown','shown')),nav=n('div','players-profile-match-pager'),prev=button('‹ '+tr('generated.players.previous','Previous'),()=>{if(pageNumber>1){pageNumber--;void load();}}),next=button(tr('generated.players.next','Next')+' ›',()=>{pageNumber++;void load();});prev.disabled=pageNumber===1;next.disabled=rawEntries.length<limit||(mctsMode()&&pageNumber*limit>=50);nav.append(prev,next);controls.append(info,nav);
+      if(!isolatedPreview()&&window.DiscoveryPlayerName?.mountMatchTags)output.querySelectorAll('.players-profile-match-flags').forEach(group=>window.DiscoveryPlayerName.mountMatchTags(group,group._performanceTags));
+      const info=n('span','players-meta',tr('generated.players.page','Page')+' '+pageNumber+' · '+entries.length+' '+tr('generated.players.paginationShown','shown')),nav=n('div','players-profile-match-pager'),prev=button('‹ '+tr('generated.players.previous','Previous'),()=>{if(pageNumber>1){pageNumber--;void load();}}),next=button(tr('generated.players.next','Next')+' ›',()=>{pageNumber++;void load();});prev.disabled=pageNumber===1;next.disabled=rawEntries.length<limit||(mctsMode()&&!older&&pageNumber*limit>=50);nav.append(prev,next);controls.append(info,nav);
     }});
     const load=()=>{if(!seeded){seeded=true;loader.seed(initialPage,{older:false,page:pageNumber});return;}loader.run(mcts?window.DiscoveryArchive.mctsPlayerMatches(id,limit,(pageNumber-1)*limit):window.DiscoveryArchive.playerMatches(id,older,limit,(pageNumber-1)*limit),{older,page:pageNumber});};void load();return section;
   }
@@ -1043,12 +1047,12 @@
   }
   async function profileShell(ctx,id,raw,player,selected,outage=false) {
     await profileControls(ctx,id,raw,player);if(!ctx.current())return null;
-    const [hero,notice,history,actions]=Array.from(ctx.body.children),copy=hero.querySelector('.players-profile-copy'),toolbar=hero.querySelector('.players-profile-toolbar');const nameLine=copy.querySelector('.players-profile-name-line');nameLine.append(history);if(!mctsMode()&&window.DiscoveryPlayerName){const tagHost=n('span','players-profile-tags');nameLine.append(tagHost);if(selected==='friends'||selected==='relationships'){
+    const [hero,notice,history,actions]=Array.from(ctx.body.children),copy=hero.querySelector('.players-profile-copy'),toolbar=hero.querySelector('.players-profile-toolbar');const nameLine=copy.querySelector('.players-profile-name-line');nameLine.append(history);if(!isolatedPreview()&&window.DiscoveryPlayerName){const tagHost=n('span','players-profile-tags');nameLine.append(tagHost);if(mctsMode()||selected==='friends'||selected==='relationships'){
       window.DiscoveryPlayerName.mountStored?.(tagHost,undefined,id,player);
     }else{
       window.DiscoveryPlayerName.mountTags(tagHost,window.DiscoveryPlayerName.propsFromRow(player));
     }}toolbar.append(actions);ctx.main.querySelector('.players-hub-header')?.remove();
-    ctx.body.replaceChildren(hero,notice);const nav=tabs(ctx.body,id,selected),content=n('div','players-profile-tab-content');ctx.body.append(content);if(!outage)void profileEvidenceTab(ctx,id,nav,selected);ctx.body=content;return content;
+    ctx.body.replaceChildren(hero,notice);const nav=tabs(ctx.body,id,selected),content=n('div','players-profile-tab-content');ctx.body.append(content);if(!outage||window.DiscoveryApi?.mctsRead)void profileEvidenceTab(ctx,id,nav,selected);ctx.body=content;return content;
   }
   // The local relay serves normal public URLs. Recheck the identity on each visit and
   // coalesce in-flight reads only. Filters operate on this view's validated snapshot.
@@ -1108,6 +1112,8 @@
     failure(ctx.body,error?.data?.reason==='source_private_profile'?{status:404}:error);
   }
   function mctsMode() {return window.DiscoveryApi?.mctsPreview===true;}
+  // Only the standalone relay fixture lacks the site's own account, archive and community APIs.
+  function isolatedPreview() {return mctsMode() && typeof window.DiscoveryApi?.mctsRead!=='function';}
   function mctsKda(kills,deaths,assists) {
     if([kills,deaths,assists].some(value=>counter(value)==null)||deaths===0)return null;
     return (kills+assists/2)/deaths;
@@ -1237,7 +1243,7 @@
       if(child==='champions'&&window.DiscoveryApi?.mctsRead&&!url.searchParams.has('reference')){
         void mctsRecent(ctx,id).catch(error=>{if(previewDenied(error))clearPreview(ctx,id,error);});
       }
-      if(!['','matches','champions','loadouts'].includes(child))return state(ctx.body,previewUnavailable(child));
+      if(isolatedPreview()&&!['','matches','champions','loadouts'].includes(child))return state(ctx.body,previewUnavailable(child));
       await profileContent(ctx,id,child,url,raw,player);
     }catch(error){
       if(!active(ctx))return;
@@ -1434,6 +1440,7 @@
         id:positive(row.loadout_id)?String(row.loadout_id):null,loadout_name:text(row.name),
         sort_order:counter(row.sort_order),type_value_id:counter(row.type_value_id),
         champion_id:championId,champion_name:reference.ids.get(championId)?.name,
+        talent_id:positive(row.legendary_item_id)?Number(row.legendary_item_id):null,
         talent:talent?.name||(positive(row.legendary_item_id)?'#'+row.legendary_item_id:null),
         card_ids:slots.map(slot=>slot.id),card_levels:slots.map(slot=>slot.level),card_names:slots.map(slot=>slot.name)
       };
@@ -1448,6 +1455,13 @@
     }
     return {loadouts:decks,other,cards};
   }
+  // Calculator imports share profile identity, deck type and card validation.
+  U.linkedDecks=async playerId=>{
+    const id=String(playerId);
+    if(!positive(id))throw Error('Invalid player');
+    const {loadouts}=await mctsDecks(id,await championReferences());
+    return {loadouts:loadouts.map(deck=>({...deck,loadout_name:savedDeckTitle(deck),source:'mcts'}))};
+  };
   function savedDeckTitle(deck) {
     if(deck.loadout_name&&(!mctsMode()||!/^\*+$/.test(deck.loadout_name)))return deck.loadout_name;
     if(mctsMode()&&deck.id)return tr('mctsProfile.loadoutFallback','Loadout #{value1}',{value1:deck.id});

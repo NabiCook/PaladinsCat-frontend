@@ -17,6 +17,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
+import { websiteRead } from '../public/app/discovery-mcts-live.mjs';
 import { MCTS_CAREER_ROW_FIELDS } from '../public/app/discovery-mcts-data.mjs';
 import { getQueueLabel } from '../lib/queue-labels.ts';
 import { TIER_NAMES, getRankIconPath, resolveEffectiveTier } from '../lib/tier-utils.ts';
@@ -104,6 +105,8 @@ class FakeElement extends Node {
   removeEventListener(type, fn) { const list = this.listeners.get(type); if (list) { const index = list.indexOf(fn); if (index >= 0) list.splice(index, 1); } }
   dispatchEvent(event) { for (const fn of [...(this.listeners.get(event && event.type) || [])]) fn(event); return true; }
   click() { this.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} }); }
+  showModal() { this.open = true; }
+  close() { this.open = false; this.dispatchEvent({ type: 'close' }); }
   focus() {}
   scrollIntoView() {}
   insertAdjacentHTML(position, html) { this._adjacent = (this._adjacent || '') + html; }
@@ -957,6 +960,165 @@ const previewRows = [
 const previewCareer = previewBase + '/mcts-profile';
 const previewMatches = previewBase + '/matches?limit=25&offset=0';
 const valuesOf = (host, selector = 'dd') => queryAll(host, selector).map(cell => cell.textContent);
+
+// The real website mapper accepts the current document's archive validator.
+// Pass the VM's validator explicitly so the ESM sees the same document.
+const liveProfile = previewBase + '?source=mcts&live=1';
+const liveMatches = previewBase + '/matches?source=mcts&live=1&limit=25&offset=0&labels=1';
+const siteEvidence = previewBase + '/evidence';
+function liveSite(data = {}) {
+  const spa = previewSpa({
+    [liveProfile]: markedProfile(),
+    [liveMatches]: previewRows,
+    '/auth/me': sessionUser,
+    [siteEvidence]: { flags: [] },
+    ...data,
+  });
+  const { sandbox } = spa;
+  sandbox.DiscoveryApi = {
+    ...sandbox.DiscoveryApi,
+    mctsRead: (get, path, deferArena) => websiteRead(get, path, sandbox.DiscoveryArchive, deferArena),
+  };
+  return spa;
+}
+
+test('linked calculator decks use the validated profile owner, card builds and observed points', async () => {
+  const path=previewBase+'/loadouts';
+  const deck={loadout_id:41, name:'Sprint deck', champion_id:2056, legendary_item_id:16376,
+    cards:[{id:11302,points:4},{id:70001,level:null,points:null}]};
+  const {sandbox,app}=previewSpa({[path]:{player:{id:PID},loadouts:[deck,{...deck,type_value_id:17001}]}});
+  const result=await sandbox.DiscoveryPlayers.linkedDecks(Number(PID));
+  assert.deepEqual(app.requests.map(row=>row.input),[path]);
+  assert.equal(result.loadouts.length,1);
+  const [imported]=result.loadouts;
+  assert.equal(imported.loadout_name,deck.name);
+  assert.equal(imported.talent_id,16376);
+  assert.deepEqual([...imported.card_levels],[4,null]);
+  assert.deepEqual([...imported.card_ids],[11302,70001]);
+  const other=previewSpa({[path]:{player:{id:'1'},loadouts:[deck]}});
+  await assert.rejects(other.sandbox.DiscoveryPlayers.linkedDecks(PID),{status:403});
+});
+
+test('MCTS live site keeps name history, account actions and the Current presence read', async () => {
+  const nameHistory = '/player-ext/name-history/' + PID + '?page=1&perPage=20';
+  const currentPath = '/live/players/' + PID + '?source=mcts';
+  const { app } = liveSite({
+    [nameHistory]: [{ name: 'PriorName', used_from: '2026-10-03T00:00:00Z', used_to: null }],
+    [currentPath]: { source: 'mcts', player_id: Number(PID), presence: { status: 4, status_string: 'Online' } },
+  });
+  app.navigate(previewBase + '/matches');
+  await settle(8);
+  const page = app.page('player-' + PID + '-matches');
+  assert.ok(app.requests.some(r => r.input === '/auth/me'));
+  assert.ok(queryAll(page, 'button').some(button => button.textContent === 'Account relationships'));
+  const history = queryAll(page, 'details').find(item => item.textContent.includes('Name history'));
+  assert.ok(history);
+  assert.ok(!app.requests.some(r => r.input === nameHistory));
+  history.open = true;
+  history.dispatchEvent({ type: 'toggle' });
+  await settle(5);
+  assert.match(history.textContent, /PriorName/);
+  const current = queryOne(page, '[data-profile-current]');
+  assert.equal(current.disabled, false);
+  current.click();
+  await settle(5);
+  assert.equal(current.disabled, false);
+  assert.match(queryOne(page, '.players-profile-toolbar').textContent, /Online/);
+  assert.match(queryOne(page, '.players-profile-dialog-body').textContent, /Online/);
+  assert.deepEqual(app.requests.filter(r => r.input.startsWith('/live/')).map(r => r.input), [currentPath]);
+  assert.ok(!app.requests.some(r => r.input.includes('refresh=true')));
+});
+
+test('MCTS live site reads stored friends, blocked players and scoped relationships', async () => {
+  const friendsPath = previewBase + '/friends';
+  const summary = '/coplay/summary/' + PID + '?limit=50&contract=metrics-v3&scope=casual';
+  const { app } = liveSite({
+    [friendsPath]: { status: 'ready', friends: [
+      { id: 42, name: 'SavedFriend', status: 'Friend' },
+      { id: 43, name: 'SavedBlock', status: 'Blocked' },
+    ] },
+    [summary]: { scope: 'casual', totals: { unique_teammates: 1 }, teammates: [
+      { other_player_id: 44, other_player_name: 'ObservedPartner', match_count: 3, win_rate: 67 },
+    ] },
+  });
+  app.navigate(friendsPath);
+  await settle(8);
+  const friends = app.page('player-' + PID + '-friends');
+  assert.match(friends.textContent, /SavedFriend/);
+  assert.doesNotMatch(friends.textContent, /SavedBlock/);
+  queryAll(friends, 'button').find(button => button.textContent === 'Blocked').click();
+  await settle(8);
+  assert.match(friends.textContent, /SavedBlock/);
+  assert.doesNotMatch(friends.textContent, /SavedFriend/);
+  assert.deepEqual(app.requests.filter(r => r.input.startsWith(friendsPath)).map(r => r.input), [friendsPath, friendsPath]);
+  app.navigate(previewBase + '/relationships?scope=casual');
+  await settle(8);
+  const relationships = app.page('player-' + PID + '-relationships');
+  assert.ok(app.requests.some(r => r.input === summary));
+  assert.match(relationships.textContent, /ObservedPartner/);
+  assert.ok(queryAll(relationships, 'a').some(a => a.href === '/players/44'));
+});
+
+test('MCTS live site exposes the evidence tab only for existing records and renders its real route', async () => {
+  const evidence = { flags: [{ reason: 'StoredReason', createdAt: '2026-11-12T12:00:00Z' }] };
+  const { app } = liveSite({ [siteEvidence]: evidence });
+  app.navigate(previewBase + '/matches');
+  await settle(8);
+  const tabs = queryOne(app.page('player-' + PID + '-matches'), '.players-profile-tabs');
+  assert.ok(queryAll(tabs, 'a').some(a => a.href === siteEvidence));
+  app.navigate(siteEvidence);
+  await settle(8);
+  const content = app.page('player-' + PID + '-evidence');
+  assert.match(content.textContent, /StoredReason/);
+  const empty = liveSite().app;
+  empty.navigate(previewBase + '/matches');
+  await settle(8);
+  assert.ok(!queryAll(empty.page('player-' + PID + '-matches'), 'a').some(a => a.href === siteEvidence));
+});
+
+test('MCTS live site keeps archive opt-in, provenance links and current history separate', async () => {
+  const archive = '/archive' + previewMatches;
+  const { app } = liveSite({
+    [archive]: [{ match_id: 70, player_id: Number(PID), champion_name: 'Cassie', queue_id: 486, entry_datetime: '2026-05-02T10:00:00Z', win_status: 'Winner' }],
+  });
+  app.navigate(previewBase + '/matches');
+  await settle(8);
+  const page = app.page('player-' + PID + '-matches');
+  assert.ok(app.requests.some(r => r.input === liveMatches));
+  assert.ok(!app.requests.some(r => r.input.startsWith('/archive/')));
+  const button = label => queryAll(page, 'button').find(b => b.textContent === label);
+  button('Load older matches').click();
+  await settle(8);
+  assert.deepEqual(app.requests.filter(r => r.input.startsWith('/archive/')).map(r => r.input), [archive]);
+  assert.deepEqual(queryAll(page, 'a').filter(a => a.href.startsWith('/matches/70')).map(a => a.href),
+    ['/matches/70?source=archive', '/matches/70?source=archive']);
+  button('Recent matches').click();
+  await settle(8);
+  assert.equal(app.requests.filter(r => r.input === liveMatches).length, 2);
+  assert.deepEqual(queryAll(page, '.players-profile-mobile-match').map(a => a.href).sort(),
+    previewRows.map(row => '/matches/' + row.match_id + '?player=' + PID).sort());
+  assert.ok(!queryAll(page, 'a').some(a => a.href.includes('source=archive')));
+});
+
+test('MCTS isolated preview never requests site-only profile controls or stored social data', async () => {
+  const { app } = previewSpa({ [previewMatches]: previewRows });
+  app.navigate(previewBase + '/matches');
+  await settle(8);
+  const page = app.page('player-' + PID + '-matches');
+  const current = queryOne(page, '[data-profile-current]');
+  assert.equal(current.disabled, true);
+  current.click();
+  const history = queryAll(page, 'details').find(item => item.textContent.includes('Name history'));
+  history.open = true;
+  history.dispatchEvent({ type: 'toggle' });
+  assert.match(page.textContent, /Actions · Unavailable on this relay/);
+  for (const child of ['friends', 'relationships', 'evidence']) {
+    app.navigate(previewBase + '/' + child);
+    await settle(8);
+    assert.match(queryOne(app.page('player-' + PID + '-' + child), '.players-profile-tab-content').textContent, /Unavailable on this relay/);
+  }
+  assert.deepEqual(app.requests.map(r => r.input), [previewBase, previewMatches, previewBase, previewBase, previewBase]);
+});
 
 test('the initial overview starts profile and career, and loads history only for a visible chart or Matches', async () => {
   const career = { player_id: Number(PID), champion_stats: [] };
