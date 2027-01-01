@@ -77,7 +77,13 @@ function draftRequests(env) {
 }
 
 function assertDraftLabels(locale) {
-  assert.equal(Object.keys(draft.en).length, 296);
+  const keys = Object.keys(draft.en);
+  const realm = keys.filter(key => key.startsWith("realm."));
+  assert.equal(keys.length - realm.length, 296);
+  assert.equal(realm.length, 57);
+  for (const [code, catalog] of Object.entries(draft)) {
+    for (const key of realm) assert.ok(catalog[key]?.trim(), code + " " + key);
+  }
   for (const key of Object.keys(draft.en)) assert.notEqual(locale.t(key), key, key);
   assert.equal(locale.t('discovery.maps.filteredCount', { shown: 3, total: 12 }), '3 of 12 maps');
   assert.equal(locale.t('discovery.home.heading', { realm: 'Realm' }), 'Every angle of the Realm.');
@@ -178,7 +184,7 @@ test('changing locale cancels a pending retry for the previous generation', asyn
   assertRankLabels(env.locale);
 });
 
-test('all296 real draft English keys recover after504 and successful data stays cached', async () => {
+test('all draft English keys recover after a 504 and successful data stays cached', async () => {
   const env = environment({ draftFetch: count => count === 1 ? unavailable() : response(draft) });
   const bound = env.bind('common.other');
   await env.locale.ready;
@@ -216,7 +222,7 @@ test('permanent draft failure preserves already usable current-locale labels', a
   assert.equal(env.timers.size, 0);
 });
 
-test('rejected and invalid draft responses reset their promise and recover296 keys', async () => {
+test('rejected and invalid draft responses reset their promise and recover all keys', async () => {
   const failures = [
     () => Promise.reject(Error('draft unavailable')),
     () => ({ ok: true, json: async () => { throw SyntaxError('invalid draft JSON'); } }),

@@ -106,7 +106,7 @@
   let modulesPromise, draftPromise, retryTimer;
   function draftMessages() {
     if (!draftPromise) draftPromise = (async () => {
-      const response = await fetch('/app/discovery-ui-messages.json?localizationAudit=1&saveLink=1&scrollTop=1&v=surgical-4&match=1&plays=1',{signal:AbortSignal.timeout(10000)});
+      const response = await fetch('/app/discovery-ui-messages.json?realm=4&localizationAudit=1&saveLink=1&scrollTop=1&v=surgical-4&match=1&plays=1',{signal:AbortSignal.timeout(10000)});
       if (!response.ok) throw Error('Draft messages unavailable');
       const data = await response.json();
       if (!data || typeof data !== 'object' || Array.isArray(data) || !Object.hasOwn(data,'en') ||

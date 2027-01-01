@@ -26,3 +26,131 @@
 .stats-skins-pagination .reference-filter { min-height:36px; }
 .stats-skin-identity { display:inline-flex; align-items:center; gap:10px; }
 .stats-skin-portrait { display:block; flex:none; width:40px; height:29px; object-fit:cover; border-radius:4px; }
+
+/* Realm activity shares the stats shell, chart, metric, field and table primitives. */
+#stats-realm-page .stats-header, .realm-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+#stats-realm-page .stats-header h1 { margin: 0; }
+#stats-realm-page .stats-controls { margin: 0; }
+#stats-realm-page :is(.reference-filter, .stats-field select, .stats-field input) { min-height: 44px; }
+#stats-realm-page .realm-bar-row { grid-template-columns: minmax(84px, 34%) minmax(34px,1fr) 2.5rem; overflow-wrap: anywhere; }
+#stats-realm-page .realm-modes { flex-wrap: wrap; }
+#stats-realm-page .realm-modes button { font: inherit; color: inherit; background: none; border: 0; padding: 2px 5px; cursor: pointer; }
+#stats-realm-page .realm-modes button[aria-pressed=true] { color: var(--accent); font-weight: 600; }
+#stats-realm-page .activity-source :is(.truncate,h2) { white-space: normal; overflow-wrap: anywhere; overflow: visible; }
+#stats-realm-page .activity-source select { max-width: min(10rem, 42vw); min-width: 0; }
+#stats-realm-page .activity-source .flex-1 { min-width: 0; }
+#stats-realm-page .activity-source .pc-card > .grid:first-child { position: relative; }
+#stats-realm-page .activity-source .group:has(> .pc-surface) { position: static; }
+#stats-realm-page .activity-source .pc-surface[role=tooltip] { width: min(18rem, 100%); text-align: left; white-space: normal; }
+#stats-realm-page .realm-detail { text-align: left; }
+#stats-realm-page .activity-source .realm-bar-row { min-height: 24px; }
+#stats-realm-page .activity-source .realm-bar-row [role=tooltip] { max-width: min(11rem, 36vw); white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  #stats-realm-page .activity-source :is(select,.realm-modes button) { min-height: 44px; }
+}
+#stats-realm-page .realm-tools { max-width: 100%; }
+#stats-realm-page .realm-counts { margin-bottom: 24px; container-type: inline-size; }
+@container (max-width: 680px) {
+  #stats-realm-page .realm-counts .activity-title { flex: 1 0 100%; }
+  #stats-realm-page .realm-counts .activity-metric {
+    flex: 1 1 0; align-self: stretch; display: flex; flex-direction: column; justify-content: space-between;
+  }
+}
+@container (max-width: 430px) {
+  #stats-realm-page .realm-counts .activity-chart { display: none; }
+}
+#stats-realm-page .realm-counts .activity-metric { white-space: normal; min-width: 0; }
+#stats-realm-page .realm-counts .activity-title { min-width: 0; overflow-wrap: anywhere; }
+.realm-stale { color: var(--pc-chart-amber, var(--text)); }
+.realm-queues .stats-panel { padding: 0; overflow: hidden; }
+.realm-queues .stats-panel h2 { padding: 20px 24px 0; }
+.realm-queues .stats-panel > p { padding: 0 24px 24px; }
+.realm-queues .stats-table :is(th,td):first-child { padding-left: 24px; }
+.realm-queues .stats-table :is(th,td):last-child { padding-right: 24px; }
+.realm-queues .stats-table th[scope=row] { padding-block: 4px; }
+.realm-queues .stats-table-wrap { container-type: inline-size; }
+.realm-queues .stats-table-wrap:focus-visible { outline-offset: -3px; }
+.realm-toggle {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px;
+  background: transparent; font: inherit; color: var(--text); padding: 0; border: 0; cursor: pointer;
+}
+.realm-toggle::before {
+  content: ""; width: 7px; height: 7px; flex: none;
+  border-inline-end: 2px solid var(--accent); border-block-end: 2px solid var(--accent);
+  transform: rotate(-45deg);
+}
+.realm-toggle[aria-expanded=true]::before { transform: rotate(45deg); }
+.realm-toggle:hover, .realm-toggle[aria-expanded=true] { color: var(--accent); }
+.realm-queues .stats-table .realm-expanded td { padding-block: 0; white-space: normal; }
+.realm-detail {
+  position: sticky; left: 24px; max-width: calc(100cqw - 48px);
+  padding-block: 14px; display: grid; gap: 16px; overflow-wrap: anywhere;
+}
+.realm-pairs, .realm-map-list {
+  display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,160px),1fr));
+  gap: 14px 20px; margin: 0; padding: 0; list-style: none;
+}
+.realm-pairs dd { margin: 4px 0 0; }
+.realm-map-list { font-size: 14px; }
+.realm-detail h3 { font-size: 16px; margin: 0; }
+.realm-extras { display: grid; gap: 16px; }
+#stats-realm-page summary {
+  cursor: pointer; color: var(--text); min-height: 44px; padding-block: 12px;
+  font-size: 14px; font-weight: 600; overflow-wrap: anywhere;
+}
+#stats-realm-page summary::marker { color: var(--accent); }
+#stats-realm-page summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#stats-realm-page pre {
+  font-size: 14px; line-height: 1.55; max-height: 24rem; overflow: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere; color: var(--secondary);
+}
+.realm-extras > details { min-width: 0; }
+.realm-extras .stats-field { max-width: min(100%, 36rem); }
+@media(max-width: 600px) {
+  #stats-realm-page .stats-panel { border-radius: 14px; }
+  .realm-queues .stats-table :is(th,td):first-child { padding-left: 16px; }
+  .realm-queues .stats-table :is(th,td):last-child { padding-right: 16px; }
+  .realm-queues .stats-panel h2 { padding: 16px 16px 0; }
+  .realm-detail { left: 16px; max-width: calc(100cqw - 32px); }
+  .realm-tools { width: 100%; }
+  .realm-toggle { white-space: normal; text-align: left; min-width: 135px; flex-wrap: wrap; gap: 4px 10px; }
+  .realm-toggle > span:first-child { max-width: 152px; overflow-wrap: anywhere; }
+  .realm-pairs { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+
+/* Reuse the Player activity chart controls and the dashboard focus ring. */
+#stats-realm-page .realm-tools { flex-wrap: wrap; }
+#stats-realm-page .realm-live::before {
+  content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--accent); vertical-align: 1px; margin-inline-end: 7px;
+}
+#stats-realm-page button.realm-bar-row {
+  width: 100%; background: transparent; border: 0; color: inherit;
+  font: inherit; text-align: start; cursor: pointer;
+}
+#stats-realm-page button.realm-bar-row:is(:hover,[aria-pressed=true]) { background: var(--pc-bg-secondary); }
+#stats-realm-page button.realm-bar-row[aria-pressed=true] > span:first-child { color: var(--accent); }
+#stats-realm-page :is(.realm-bar-row,.realm-modes button):focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 1px;
+}
+#stats-realm-page .realm-series-head, #stats-realm-page .realm-trend-head,
+#stats-realm-page .realm-trend-tools, #stats-realm-page .realm-ranges {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+}
+#stats-realm-page .realm-trend-tools { font-size: 14px; color: var(--secondary); }
+#stats-realm-page .realm-trend-tools button { min-height: 36px; }
+#stats-realm-page .realm-ranges { gap: 4px; }
+#stats-realm-page .realm-series { min-width: 0; }
+#stats-realm-page .realm-series-empty { min-height: 190px; display: grid; place-items: center; }
+#stats-realm-page .realm-trend .recharts-tooltip-wrapper { z-index: 2; font-size: 12px; }
+@media(max-width: 640px) {
+  #stats-realm-page .realm-trend-tools, #stats-realm-page .realm-ranges { width: 100%; }
+  #stats-realm-page .realm-trend-tools button { min-height: 44px; }
+  #stats-realm-page .realm-tools > span { flex-basis: 100%; }
+}

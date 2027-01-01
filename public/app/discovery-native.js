@@ -15,44 +15,89 @@
   const fmt=value=>value!=null&&value!==''&&Number.isFinite(Number(value))?A.formatNumber(Number(value)):'—';
   const attribute=(element,name,value)=>value?.discoveryMessage?window.DiscoveryLocale.bind(element,value.key,value.fallback,name,value.values,true):element.setAttribute(name,value);
   const numberText=(element,value)=>{if(!element)return;element.dataset.nativeNumber=value==null?"":String(value);A.setText(element,fmt(value));};
-  let observation=null;
-  function observationLabel(){const label=document.querySelector(".activity-title > div > span");if(!label||!observation)return;A.setText(label,text("discovery.home.window","{hours}-hour observation window",{hours:fmt(observation.window_hours)}));attribute(label,"title",text("moderation.lastObserved","Observed at {value1}",{value1:A.formatDate(observation.observed_at)}));}
-  document.addEventListener("discovery:locale-changed",()=>{for(const element of document.querySelectorAll("[data-native-number]"))numberText(element,element.dataset.nativeNumber);observationLabel();});
-  window.addEventListener("paladinscat:time-zone-change",observationLabel);
-  function homeActivity(){
-    const panel=document.querySelector('.activity-strip');if(!panel)return;
-    const home=!window.location||window.location.pathname==='/';
-    const metrics=panel.querySelectorAll('.activity-metric'),windowLabel=panel.querySelector('.activity-title > div > span'),chart=panel.querySelector('.activity-chart');
-    if(windowLabel)A.setText(windowLabel,text('discovery.home.last24Hours','Last 24 hours'));
-    panel.querySelectorAll('.change').forEach(el=>el.remove());
-    metrics.forEach(el=>{const value=el.querySelector('strong');if(value)value.textContent='…';});
-    if(chart){chart.removeAttribute('role');chart.removeAttribute('aria-label');chart.replaceChildren();const action=n('button','reference-filter',text("discovery.home.activity","View activity"));action.type='button';action.addEventListener('click',()=>A.navigate('/stats/activity'));chart.append(action);}
-    const update = (index, label, request, valueFrom) => {
-      const metric = metrics[index];
-      if (!metric) return;
-      A.setText(metric.querySelector('.metric-label'),label);
-      const value = metric.querySelector('strong');
-      const load = () => void A.request(request).then(data => numberText(value,valueFrom(data))).catch(() => numberText(value,null));
-      if (home) load(); else pending.push(load);
-    };
-    const pending = [];
-    function flushActivity(){
-      if (!pending.length || !panel.getClientRects().length || getComputedStyle(panel).visibility === 'hidden') return;
-      for (const load of pending.splice(0)) load();
-    }
-    // The strip sits inside the dashboard grid, which the router hides as soon as a deep link
-    // opens another view: on a deep link these two reads wait until the strip is rendered
-    // instead of riding the boot request burst. Home keeps its immediate read.
-    if (!home) {
-      document.addEventListener('discovery:view-changed', flushActivity);
-      setTimeout(flushActivity, 1500);
-    }
-    update(0,text('discovery.home.publicPlayers','Observed public players'),'/stats/presence?view=activity-v4',presence => {
-      observation = presence;
-      observationLabel();
-      return presence.public_players;
-    });
-    update(1,text('discovery.home.matchesPlayed','Matches played'),'/matches/overview?view=activity-v3',overview => overview.hourly?.allQueuesTotal24h);
+  // A single rolling observation supplies both metrics on Home and Realm.
+  // The overview fallback keeps the strip usable with older API revisions.
+  const panels = new Set();
+  let observation, flight, checked = 0;
+  function labelTime(panel) {
+    if (!observation?.observed_at) return;
+    const label=panel.querySelector(".activity-title > div > span");
+    if (!label) return;
+    const stamp=text("moderation.lastObserved","Observed at {value1}",{value1:A.formatDate(observation.observed_at)});
+    A.setText(label,panel.classList.contains("realm-counts") ? stamp :
+      text("discovery.home.window","{hours}-hour observation window",{hours:fmt(observation.window_hours)}));
+    attribute(label,"title",stamp);
   }
-  void homeActivity();
+  function display(panel) {
+    const metrics=panel.querySelectorAll(".activity-metric");
+    for (const [index,key] of ["public_players","total_matches"].entries()) {
+      if (metrics[index] && observation && Object.hasOwn(observation,key))
+        numberText(metrics[index].querySelector("strong"),observation[key]);
+    }
+    labelTime(panel);
+  }
+  function refresh(force=false) {
+    if (flight || (!force && Date.now()-checked < 60000)) return;
+    checked=Date.now();
+    flight=(async()=>{
+      try {
+        const counts=await A.request('/stats/presence?view=activity-counts');
+        observation={...counts,public_players:counts.public_players??null};
+      } catch {
+        observation={public_players:null};
+      }
+      panels.forEach(display);
+      if (observation.total_matches == null) {
+        try {
+          const result=await A.request('/matches/overview?view=activity-v3');
+          observation.total_matches=result.hourly?.allQueuesTotal24h??null;
+        } catch { observation.total_matches=null; }
+        panels.forEach(display);
+      }
+    })().finally(()=>{flight=null;});
+  }
+  function setup(panel,realm) {
+    panels.add(panel);
+    const metrics=panel.querySelectorAll('.activity-metric');
+    const title=panel.querySelector('.activity-title h2');
+    const windowLabel=panel.querySelector('.activity-title > div > span');
+    const chart=panel.querySelector('.activity-chart');
+    const windowText=text('discovery.home.last24Hours','Last 24 hours');
+    if(realm){
+      panel.classList.add('realm-counts');
+      title.id='realm-counts-title';
+      panel.setAttribute('aria-labelledby',title.id);
+      A.setText(title,windowText);
+    }
+    if(windowLabel) A.setText(windowLabel,realm?'':windowText);
+    panel.querySelectorAll('.change').forEach(el=>el.remove());
+    metrics.forEach((el,i)=>{
+      A.setText(el.querySelector('.metric-label'),i===0 ?
+        text('discovery.home.publicPlayers','Observed public players') :
+        text('discovery.home.matchesPlayed','Matches played'));
+      const value=el.querySelector('strong');
+      if (value) value.textContent='…';
+    });
+    if(chart){
+      chart.removeAttribute('role');chart.removeAttribute('aria-label');
+      const action=n('a','reference-filter',text("discovery.home.activity","View activity"));
+      action.href=realm?'/stats/activity':'/realm-activity';
+      chart.replaceChildren(action);
+    }
+    display(panel);
+    return panel;
+  }
+  document.addEventListener('discovery:locale-changed',()=>panels.forEach(display));
+  window.addEventListener('paladinscat:time-zone-change',()=>panels.forEach(labelTime));
+  const home=document.querySelector('.activity-strip');
+  if(!home)return;
+  setup(home,false);
+  window.DiscoveryActivityCounts={create:()=>setup(home.cloneNode(true),true),refresh};
+  const visibleHome=()=>{
+    if(!document.hidden && home.getClientRects().length && getComputedStyle(home).visibility!=='hidden') refresh();
+  };
+  if(!window.location||window.location.pathname==='/')refresh();
+  document.addEventListener('discovery:view-changed',visibleHome);
+  document.addEventListener('visibilitychange',visibleHome);
+  if(window.setInterval)window.setInterval(visibleHome,60000);
 })();

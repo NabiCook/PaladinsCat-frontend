@@ -110,10 +110,39 @@
     ({ performance: buildPerformance, skins: buildSkins, compositions: buildCompositions, ecpm: buildEcpm, tiers: buildTiers, activity: buildActivity })[key](s);
     if (key !== "activity" && !s.controls.querySelector("button")) s.controls.append(btn(message("generated.players.refresh","Refresh"), () => void s.load(true))); void s.load();
   }
+  // The public queue page shares Stats controls and charts. Load it only on navigation.
+  const realmPath = "/realm-activity";
+  const realmTitle = message("realm.title", "Realm activity");
+  let realm;
+  async function openRealm() {
+    const view = "stats-realm";
+    const host = A.createPage(view, String(realmTitle), "Stats");
+    host.classList.replace("discovery-page", "stats-page");
+    if (!host.childElementCount) {
+      host.append(heading("realm", realmTitle));
+      window.DiscoveryLoading.show(host, "dashboard");
+    }
+    A.open(view);
+    try {
+      const [adapter] = await Promise.all([import("./discovery-realm.mjs?v=4"), loadActivity()]);
+      if (A.currentPath() !== realmPath) return;
+      realm ||= adapter.mount(host, { A, el, heading, field, search, btn, panel, table, state, fmt });
+      realm.activate();
+    } catch {
+      state(host, message("async.error", "This section could not be loaded."), openRealm);
+    }
+  }
+  A.registerRoute(realmPath, openRealm);
   function buildHub() {
     const host = page("hub"), grid = el("div", "stats-hub-grid");
     host.append(heading("hub", message("nav.stats","Stats"), message("stats.portal.description","Explore game-wide statistics, performance and player activity.")), grid);
     sections.filter(([key]) => key !== "tiers").forEach(([key, title, description]) => { const c = btn("", () => window.DiscoveryApp.navigate("/stats/" + key), "stats-hub-card"); const top = el("div", "stats-card-top"); top.append(icon(key), el("span", "stats-card-arrow", "→")); c.append(top, el("h2", "", title), copy(description)); c.dataset.section = key; grid.append(c); });
+    const realmCard = el("a", "stats-hub-card");
+    realmCard.href = realmPath;
+    const realmTop = el("div", "stats-card-top");
+    realmTop.append(icon("activity"), el("span", "stats-card-arrow", "→"));
+    realmCard.append(realmTop, el("h2", "", realmTitle), copy(message("realm.description", "Compare queues and live matches across game modes.")));
+    grid.append(realmCard);
     for(const [key,title,description]of [['winrate',message('common.metrics.winRate','Win rates'),message('stats.portal.winrateDescription','Compare champion win rates by class.')],['banrate',message('common.metrics.banRate','Ban rates'),message('stats.portal.banrateDescription','Explore ranked champion ban rates.')]]){const card=btn('',()=>window.DiscoveryApp.navigate('/stats/'+key),'stats-hub-card');const top=el('div','stats-card-top');top.append(icon('performance'),el('span','stats-card-arrow','→'));card.append(top,el('h2','',title),copy(description));card.dataset.section=key;grid.append(card);}
   }
   function buildPerformance(s) {
@@ -221,14 +250,15 @@
       ]);
     };
   }
+  // Both activity pages use the same React renderer, help, bars and Recharts defaults.
+  const loadActivity = () => import('./discovery-activity.js?v=3');
   function buildActivity(s) {
     s.controls.remove(); s.body.classList.add('activity-source');
-    let modulePromise, adapter, generation = 0;
-    const loadModule = () => modulePromise ||= import('./discovery-activity.js?v=1').catch(error => { modulePromise = null; throw error; });
+    let adapter, generation = 0;
     s.activate = () => {
       const token = ++generation;
       if (shell.dataset.view !== 'stats-activity') { adapter?.unmount(s.body); return; }
-      void loadModule().then(() => {
+      void loadActivity().then(() => {
         if (token !== generation || shell.dataset.view !== 'stats-activity') return;
         adapter = window.DiscoveryActivity;
         if (!adapter) throw new Error('Activity panel unavailable');
