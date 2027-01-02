@@ -26,7 +26,7 @@
     const [,kind,view,key,fallback] = page, title = app.t(key, undefined, fallback);
     if (window.DiscoveryOperationsPro) { window.DiscoveryOperationsPro.open(kind,path,view,title); return; }
     const host = app.createPage(view,title,'Site'); host.setAttribute('aria-label',title); host.classList.add('community-page'); host.classList.remove('discovery-page'); host.setAttribute('aria-busy','true');
-    const loading = document.createElement('p'); loading.className='community-copy'; loading.setAttribute('role','status'); loading.textContent=app.t('async.loading',undefined,'Loading\u2026'); host.replaceChildren(loading); app.open(view);
+    const loading = document.createElement('p'); loading.className='community-copy'; loading.setAttribute('role','status'); loading.textContent=app.t('async.loading',undefined,'Loading\u2026'); host.replaceChildren(loading);window.DiscoveryLoading?.show(host,'table'); app.open(view);
     load().then(() => { if (app.currentPath()===path) window.DiscoveryOperationsPro.open(kind,path,view,title); }).catch(() => {
       if (app.currentPath()!==path) return;
       host.removeAttribute('aria-busy'); const message=document.createElement('p'), retry=document.createElement('button'); message.className='community-copy'; message.textContent=app.t('async.couldNotLoad',undefined,'This section could not be loaded.'); retry.className='reference-filter'; retry.type='button'; retry.textContent=app.t('async.tryAgain',undefined,'Try again'); retry.addEventListener('click',()=>open(page,path)); host.replaceChildren(message,retry);

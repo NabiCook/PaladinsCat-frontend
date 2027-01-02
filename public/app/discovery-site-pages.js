@@ -103,7 +103,7 @@
     let alive = true;
     settingsCleanup.push(() => { alive = false; });
     host.replaceChildren(header(view, t("generated.players.settings", "Settings")));
-    const body = node("div", "site-settings-body"); host.append(body); state(body, M("async.loading",undefined,"Loading settings…"));
+    const body = node("div", "site-settings-body"); host.append(body); state(body, M("async.loading",undefined,"Loading settings…"));window.DiscoveryLoading?.show(body,'rows');
     try {
       await loadSettingsModel(refresh); if (!alive || !current(view, sequence)) return;
       const appearance = section(t("menu.appearance", "Appearance"));
@@ -242,7 +242,7 @@
     selectedBlogPath = path;
     const visible = () => current(view, sequence) && selectedBlogPath === path && shell.dataset.view === view && (!window.DiscoveryApp || window.DiscoveryApp.currentPath() === path);
     host.replaceChildren(header(view, post.title || M("generated.blog.title", undefined, "Blog")));
-    const content = node("article", "site-panel site-markdown"); host.append(content); state(content, M("async.loading",undefined,"Loading article…"));
+    const content = node("article", "site-panel site-markdown"); host.append(content); state(content, M("async.loading",undefined,"Loading article…"));window.DiscoveryLoading?.show(content,'rows');
     try {
       if (!/^\/blog\/[A-Za-z0-9%_./-]+$/.test(articlePath) || articlePath.includes("..")) throw new Error("Invalid article path");
       const payload = await window.DiscoveryApp.readPublicDocument(articlePath, { refresh });
@@ -275,7 +275,7 @@
   async function loadCommunityPost(id, refresh = false) {
     const view = "site-community-post", host = page(view), sequence = token(view);
     host.replaceChildren(header(view, "Community post"));
-    const post = section(), comments = section("Replies"); host.append(post, comments); state(post, M("async.loading",undefined,"Loading post…"));
+    const post = section(), comments = section("Replies"); host.append(post, comments); state(post, M("async.loading",undefined,"Loading post…"));window.DiscoveryLoading?.show(post,'rows');
     try {
       const data = await request("/api/v1/community/posts/" + Number(id), refresh); if (!data.post || !Array.isArray(data.comments)) throw new Error("Invalid post"); if (!current(view, sequence)) return;
       host.querySelector("h1").textContent = data.post.title; post.replaceChildren(node("span", "site-meta", "By " + data.post.username), dateNode(data.post.created_at), node("p", "site-post-body", data.post.content));
@@ -287,14 +287,14 @@
   }
   async function loadChat(refresh = false) {
     const view = "site-chat", host = page(view), sequence = token(view); host.replaceChildren(header(view), button(M("invitation.retry",undefined,"Refresh"), () => void loadChat(true)));
-    const list = section(); host.append(list); state(list, M("async.loading",undefined,"Loading conversation…"));
+    const list = section(); host.append(list); state(list, M("async.loading",undefined,"Loading conversation…"));window.DiscoveryLoading?.show(list,'rows');
     try { const data = await request("/api/v1/community/chat", refresh); if (!Array.isArray(data.messages)) throw new Error("Invalid chat"); if (!current(view, sequence)) return;
       list.replaceChildren(); data.messages.filter(row => !row.deleted_at).forEach(row => { const el = node("article", "site-reply"); el.append(node("strong", "", row.username), dateNode(row.created_at), node("p", "site-post-body", row.content)); list.append(el); });
       if (!list.children.length) list.append(paragraph("No messages yet.")); list.append(external("Join community chat", "https://paladinscat.com/community"));
     } catch { if (current(view, sequence)) state(list, M("async.couldNotLoad",undefined,"Community chat could not be loaded."), () => void loadChat(true)); }
   }
   async function loadNotifications(refresh = false) {
-    const view = "site-notifications", host = page(view), sequence = token(view); host.replaceChildren(header(view)); const list = section("Site updates"); host.append(list); state(list, M("async.loading",undefined,"Loading notifications…"));
+    const view = "site-notifications", host = page(view), sequence = token(view); host.replaceChildren(header(view)); const list = section("Site updates"); host.append(list); state(list, M("async.loading",undefined,"Loading notifications…"));window.DiscoveryLoading?.show(list,'rows');
     try { const data = await request("/api/v1/notifications?limit=20", refresh); if (!Array.isArray(data)) throw new Error("Invalid notifications"); if (!current(view, sequence)) return;
       list.replaceChildren(node("h2", "", "Site updates")); data.forEach(row => { const el = node("article", "site-reply"); el.append(node("p", "site-post-body", row.message), dateNode(row.timestamp)); if (row.href) el.append(external("Read more", row.href)); list.append(el); }); if (!data.length) list.append(paragraph("No notifications right now."));
     } catch { if (current(view, sequence)) state(list, M("async.couldNotLoad",undefined,"Notifications could not be loaded."), () => void loadNotifications(true)); }

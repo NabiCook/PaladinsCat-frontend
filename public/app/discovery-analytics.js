@@ -76,7 +76,7 @@
     const url=new URL(path,location.origin),requested=url.searchParams.get('talentId');
     const talentId=requested==null?null:Number(requested),base='/stats/loadouts/'+slug+'/cards/'+cardId;
     heading(host,text("discovery.analytics.cardStatistics","Card statistics"),'/stats/loadouts/'+slug+(talentId?'?talentId='+talentId:''));
-    const body=n('div');host.append(body);A.open(view);state(body,text("async.loading","Loading card statistics…"));
+    const body=n('div');host.append(body);A.open(view);state(body,text("async.loading","Loading card statistics…"));window.DiscoveryLoading?.show(body,'table');
     const current=()=>body.isConnected&&A.currentPath()===path;
     try{
       const champion=(await roster()).find(entry=>entry.slug===slug);if(!current())return;
@@ -87,7 +87,7 @@
       controls.append(field(text("generated.champions.talent","Talent"),[['0',text("discovery.choice.allTalents","All talents")],...champion.talents.map(talent=>[String(talent.id),talent.name])],String(talentId??0),value=>A.navigate(destination(Number(value)))));
       let sequence=0;
       async function load(refresh=false){
-        const seq=++sequence;state(output,text("async.loading","Loading card statistics…"));output.setAttribute('aria-busy','true');
+        const seq=++sequence;state(output,text("async.loading","Loading card statistics…"));window.DiscoveryLoading?.show(output,'table');output.setAttribute('aria-busy','true');
         try{
           const raw=await read('/stats/cards/'+champion.id+'/'+cardId+'?mode=ranked'+(talentId?'&talentId='+talentId:''),refresh);
           if(seq!==sequence||!current())return;
@@ -111,10 +111,10 @@
       controls.append(button(text("generated.players.refresh","Refresh"),()=>load(true)));void load();
     }catch(error){if(current())state(body,text('async.couldNotLoad','This section could not be loaded.'),()=>cardDetail(path,match));}
   }
-  async function directory(kind){const view='analytics-'+kind,host=A.createPage(view,text(kind==='matchups'?'stats.matchups.title':'stats.loadouts.title',kind==='matchups'?'Ranked champion matchups':'Ranked card statistics'),'Stats');heading(host,text(kind==='matchups'?'stats.matchups.title':'stats.loadouts.title',kind==='matchups'?'Ranked champion matchups':'Ranked card statistics'));const output=n('div');host.append(output);A.open(view);state(output,text("async.loading","Loading champions…"));try{const champions=await roster();output.replaceChildren();let role='All',query='';const controls=n('div','discovery-toolbar');const grid=n('div','browse-card-grid');const search=n('input');search.type='search';attribute(search,'placeholder',text('playerTrends.search','Search champions')); attribute(search,'aria-label',text("playerTrends.search","Search champions"));const lab=n('label','discovery-field',text("playerTrends.search","Search champions"));lab.append(search);const draw=()=>{grid.replaceChildren(...champions.filter(c=>(role==='All'||c.roles.includes(role))&&c.name.toLowerCase().includes(query.toLowerCase())).map(c=>{const card=link(c.name,kind==='matchups'?'/stats/champions/'+c.slug:'/stats/loadouts/'+c.slug);card.className='discovery-panel analytics-champion';card.append(n('span','discovery-copy',roleLabel(c.roles[0])));return card;}));};controls.append(A.roleFilter(text("generated.stats.role","Role"),['All','Frontline','Damage','Flank','Support'].map(v=>[v,roleLabel(v)]),role,v=>{role=v;draw();}),lab);search.addEventListener('input',()=>{query=search.value;draw();});output.append(controls,grid);draw();}catch(e){state(output,text('async.couldNotLoad','This section could not be loaded.'),()=>directory(kind));}}
+  async function directory(kind){const view='analytics-'+kind,host=A.createPage(view,text(kind==='matchups'?'stats.matchups.title':'stats.loadouts.title',kind==='matchups'?'Ranked champion matchups':'Ranked card statistics'),'Stats');heading(host,text(kind==='matchups'?'stats.matchups.title':'stats.loadouts.title',kind==='matchups'?'Ranked champion matchups':'Ranked card statistics'));const output=n('div');host.append(output);A.open(view);state(output,text("async.loading","Loading champions…"));window.DiscoveryLoading?.show(output,'table');try{const champions=await roster();output.replaceChildren();let role='All',query='';const controls=n('div','discovery-toolbar');const grid=n('div','browse-card-grid');const search=n('input');search.type='search';attribute(search,'placeholder',text('playerTrends.search','Search champions')); attribute(search,'aria-label',text("playerTrends.search","Search champions"));const lab=n('label','discovery-field',text("playerTrends.search","Search champions"));lab.append(search);const draw=()=>{grid.replaceChildren(...champions.filter(c=>(role==='All'||c.roles.includes(role))&&c.name.toLowerCase().includes(query.toLowerCase())).map(c=>{const card=link(c.name,kind==='matchups'?'/stats/champions/'+c.slug:'/stats/loadouts/'+c.slug);card.className='discovery-panel analytics-champion';card.append(n('span','discovery-copy',roleLabel(c.roles[0])));return card;}));};controls.append(A.roleFilter(text("generated.stats.role","Role"),['All','Frontline','Damage','Flank','Support'].map(v=>[v,roleLabel(v)]),role,v=>{role=v;draw();}),lab);search.addEventListener('input',()=>{query=search.value;draw();});output.append(controls,grid);draw();}catch(e){state(output,text('async.couldNotLoad','This section could not be loaded.'),()=>directory(kind));}}
   async function detail(kind,path,match){
     const slug=match[1],view='analytics-'+kind+'-'+slug,title=kind==='matchups'?text('stats.matchups.title','Ranked champion matchups'):text('stats.loadouts.title','Ranked card statistics');
-    const host=A.createPage(view,title,'Stats');heading(host,title);const body=n('div');host.append(body);A.open(view);state(body,text('async.loading','Loading'));
+    const host=A.createPage(view,title,'Stats');heading(host,title);const body=n('div');host.append(body);A.open(view);state(body,text('async.loading','Loading'));window.DiscoveryLoading?.show(body,'table');
     const current=()=>body.isConnected&&A.currentPath()===path;
     try{
       const champions=await roster(),champion=champions.find(entry=>entry.slug===slug);if(!current())return;
@@ -144,7 +144,7 @@
       }
       let sequence=0;
       async function load(refresh=false){
-        const seq=++sequence;state(output,text('async.loading','Loading'));output.setAttribute('aria-busy','true');
+        const seq=++sequence;state(output,text('async.loading','Loading'));window.DiscoveryLoading?.show(output,'table');output.setAttribute('aria-busy','true');
         try{
           if(kind==='matchups'){
             matchupRows=null;
@@ -158,7 +158,7 @@
             const valid=()=>seq===sequence && current();
             function loadPanel(host, path, render, errorKey, errorLabel, force=false) {
               if(!valid())return;
-              state(host,text('async.loading','Loading'));
+              state(host,text('async.loading','Loading'));window.DiscoveryLoading?.show(host,'table');
               host.setAttribute('aria-busy','true');
               return read(path,refresh||force).then(raw=>{
                 if(!valid())return;

@@ -70,7 +70,7 @@
       if (Number(s.error.status) === 401) error.append(button(t('notifications.login', 'Log in'), () => { close(); App.navigate('/auth/login'); }));
       list.append(error);
     }
-    if (s.loading && !s.rows.length) { list.append(node('p', 'notification-popover-state', t('notifications.loading', 'Loading notifications'))); return; }
+    if (s.loading && !s.rows.length) { list.append(node('p', 'notification-popover-state discovery-loading-inline', t('notifications.loading', 'Loading notifications'))); return; }
     if (!s.rows.length && !s.error) list.append(node('p', 'notification-popover-state', t('notifications.empty', 'No notifications yet.')));
     for (const row of s.rows) {
       const article = node('article', 'notification-popover-item'), href = localHref(row.href);

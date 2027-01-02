@@ -145,6 +145,7 @@
       rows = null; listScope = null; grid.replaceChildren(); countLabel.textContent = "";
       setText(status,UI("async.loading","Loading {mode} maps…",{mode:String(scopeLabel(scope))}));
       grid.setAttribute("aria-busy", "true");
+      const pending = window.DiscoveryLoading?.show(grid, "cards");
       const promise = (async () => {
         try {
           const [data] = await Promise.all([
@@ -159,6 +160,7 @@
           if(scope!==requestedScope||listVersion!==version)return;
           message(status, UI("generated.stats.mapStatsUnavailable","Map statistics could not be loaded."), loadList);
         } finally {
+          pending?.remove();
           if(scope===requestedScope&&listVersion===version){ grid.setAttribute("aria-busy", "false"); listRequest = null; }
         }
       })();
@@ -213,6 +215,7 @@
       let loaded = false;
       const load = async () => {
         setText(output,UI("async.loading","Loading comparison…")); output.setAttribute("aria-busy", "true");
+        const pending = window.DiscoveryLoading?.show(output, "compact");
         try {
           const response = await request("/" + encodeURIComponent(state.map.apiName) + "/comparison?section=" + section,
             (data) => data?.section === section && Array.isArray(data.rows));
@@ -230,7 +233,7 @@
           loaded = true;
         } catch {
           if (current === state && disclosure.isConnected) message(output, UI("async.couldNotLoad", "Comparison could not be loaded."), load);
-        } finally { output.setAttribute("aria-busy", "false"); }
+        } finally { pending?.remove(); output.setAttribute("aria-busy", "false"); }
       };
       disclosure.addEventListener("toggle", () => { if (disclosure.open && !loaded) void load(); });
     }
@@ -324,6 +327,7 @@
       const version = ++detailVersion;
       state.output.replaceChildren(); state.output.setAttribute("aria-busy", "true");
       message(state.output, UI("async.loading","Loading map statistics…"));
+      window.DiscoveryLoading?.show(state.output, "dashboard");
       try {
         const [data] = await Promise.all([
           request("/" + encodeURIComponent(state.map.apiName) + "?scope=" + state.scope,

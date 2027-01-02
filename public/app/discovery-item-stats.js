@@ -130,7 +130,7 @@
       bindCardDescription(card, levelNumber);
       card.querySelector(".reference-card-stats")?.remove();
       const stats = node("div", "reference-card-stats");
-      if (state === "loading") stats.append(message(text("async.loading","Loading statistics…")));
+      if (state === "loading") { stats.append(message(text("async.loading","Loading statistics…"))); stats.classList.add('discovery-loading-inline'); }
       else if (state === "error") stats.append(message(text("async.couldNotLoad","Statistics unavailable")));
       else if (!row) stats.append(message(text("generated.players.noData","No data")));
       else {
@@ -218,6 +218,7 @@
       scopeControl(controls, text("generated.stats.role", "Role"), [["", text("generated.champions.all", "All")], ...roles.map(role => [role, text("common.roles." + role.toLowerCase(), role)])], role, value => { selectedRole = value; void showItem(item); });
       const body = node("div", "reference-item-breakdown"); body.setAttribute("aria-busy", "true");
       itemDetailContent.append(controls, body); status(summary, text("async.loading","Loading item statistics…"));
+      const pending = window.DiscoveryLoading?.show(body, "table");
       try {
         const row = itemRow(item);
         const id = Number(item.recordId ?? row?.item_id ?? item.fallbackId);
@@ -263,7 +264,7 @@
       } catch {
         if (version !== detailVersion) return;
         summary.replaceChildren(); status(body, text("generated.stats.itemStatsUnavailable","Item statistics could not be loaded."), () => void showItem(item, true));
-      } finally { if (version === detailVersion) body.setAttribute("aria-busy", "false"); }
+      } finally { pending?.remove(); if (version === detailVersion) body.setAttribute("aria-busy", "false"); }
     }
     return { paintCardMetrics, bindCardDescription, popularRows() { return json("items?mode=ranked&limit=200"); }, load() { if (itemState === "idle") void loadItems(); }, lookup:id=>A.request(A.scopedPath("/stats/items/"+id+"?mode=ranked")), prepareRecord(){itemMode="ranked";itemSelect.value="ranked";selectedRole="";}, paint: paintItemCards, show: showItem, leave() { detailVersion++; currentItem = null; } };
   };

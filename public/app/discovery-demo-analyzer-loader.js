@@ -18,7 +18,7 @@
     const host=app.createPage("demo-analyzer","Demo analysis","Demo analysis");
     window.DiscoveryLocale.bind(host,"discovery.home.demoAnalysis","Demo analysis","aria-label");
     host.setAttribute("aria-busy","true");
-    const loading=document.createElement("p"); loading.className="discovery-copy"; loading.setAttribute("role","status"); loading.textContent=app.t("async.loading",undefined,"Loading…"); host.replaceChildren(loading); app.open("demo-analyzer");
+    const loading=document.createElement("p"); loading.className="discovery-copy"; loading.setAttribute("role","status"); loading.textContent=app.t("async.loading",undefined,"Loading…"); host.replaceChildren(loading);window.DiscoveryLoading?.show(host,'cards'); app.open("demo-analyzer");
     load().then(()=>{if(app.currentPath()!==path)return;host.removeAttribute("aria-busy");window.DiscoveryDemoAnalyzer.open();}).catch(()=>{if(app.currentPath()!==path)return;host.removeAttribute("aria-busy");const message=document.createElement("p"),retry=document.createElement("button");message.className="discovery-copy";message.textContent=app.t("async.couldNotLoad",undefined,"This section could not be loaded.");retry.className="reference-filter";retry.type="button";retry.textContent=app.t("async.tryAgain",undefined,"Try again");retry.addEventListener("click",()=>open(path));host.replaceChildren(message,retry);});
   }
   app.registerRoute("/analyze",open);

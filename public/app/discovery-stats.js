@@ -84,6 +84,7 @@
     if (!isCurrent(s,seq)) return;
     host.setAttribute('aria-busy','true');
     state(host,message('async.loading','Loading statistics…'));
+    globalThis.DiscoveryLoading?.show(host,'table');
     return request(refresh).then(value => {
       if (isCurrent(s,seq)) render(value);
     }).catch(() => {

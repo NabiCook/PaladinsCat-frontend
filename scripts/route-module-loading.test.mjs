@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import test from 'node:test';
 
 const source = readFileSync(new URL('../public/app/discovery-app.js', import.meta.url), 'utf8');
-const start = source.indexOf('  const bootPath =');
+const start = source.indexOf('  const initialAttempt =');
 const end = source.indexOf("  document.querySelector('[data-discovery-features-trigger]')", start);
 assert.ok(start > 0 && end > start);
 function boot(known) {
@@ -12,7 +12,7 @@ function boot(known) {
   const modules = new Promise(resolve => { ready = resolve; });
   const entries = [], timers = [];
   vm.runInNewContext(source.slice(start, end), {
-    window: { DiscoveryRouteModulesReady: modules },
+    navAttempt: 0, clearPendingRoute() {}, window: { DiscoveryRouteModulesReady: modules },
     location: { pathname: '/matches/1283321925', search: '', hash: '' },
     document: { readyState: 'complete' }, initialDocument: false,
     resolve: () => registered, navigate: path => entries.push(path),

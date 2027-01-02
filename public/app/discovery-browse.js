@@ -242,6 +242,7 @@
       olderAction.setAttribute('aria-pressed',String(older));
       window.DiscoveryScoreboard?.destroy(output.querySelector('[data-scoreboard-root]'));
       const seq=begin(output,message("async.loading","Loading match…"));
+        window.DiscoveryLoading?.show(output,'match');
       const current=()=>latest(output,seq)&&output.isConnected&&!controller.signal.aborted&&A.currentPath()===path;
       try {
         const endpoint = preview ? window.DiscoveryArchive.mctsMatch(id) + (context ? '&' + context : '') : window.DiscoveryArchive.match(id,older);
@@ -353,7 +354,7 @@
     const [,title,key]=definition;
     if(window.DiscoveryLeaderboardPro){window.DiscoveryLeaderboardPro.open(key,path);return;}
     const view='leaderboard-'+key,host=A.createPage(view,title,'Leaderboard');host.setAttribute('aria-busy','true');
-    const loading=el('p','discovery-copy',message('async.loading','Loading…'));loading.setAttribute('role','status');host.replaceChildren(loading);A.open(view);
+    const loading=el('p','discovery-copy',message('async.loading','Loading…'));loading.setAttribute('role','status');host.replaceChildren(loading);window.DiscoveryLoading?.show(host,'table');A.open(view);
     leaderboardProPending ||= import('./discovery-leaderboard-pro.js?v=4').catch(error=>{leaderboardProPending=null;throw error;});
     leaderboardProPending.then(()=>{if(A.currentPath()===path){host.removeAttribute('aria-busy');window.DiscoveryLeaderboardPro.open(key,path);}}).catch(()=>{if(A.currentPath()!==path)return;host.removeAttribute('aria-busy');state(host,message('async.couldNotLoad','This section could not be loaded.'),()=>openProLeaderboard(path));});
   }

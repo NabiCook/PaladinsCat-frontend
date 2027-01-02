@@ -70,6 +70,7 @@
     document.dispatchEvent(new CustomEvent('discovery:view-changed', { detail: { view, path: currentPath } }));
   }
   function open(view) {
+    clearPendingRoute();
     if (!pages.has(view)) throw new Error('Unregistered dashboard view: ' + view);
     const routeChange = viewPaths.has(view) && viewPaths.get(view) !== currentPath;
     const restore = restorePath === currentPath;
@@ -83,18 +84,29 @@
   // the dashboard's view-history manager (discovery-dashboard.js), which already
   // owns back/forward and scroll restoration: each entry carries its path and
   // that path is published as the URL there, so the router only resolves here.
-  let navAttempt = 0;
+  let navAttempt = 0, releaseRoute;
+  function clearPendingRoute() {
+    releaseRoute?.();
+    releaseRoute = undefined;
+  }
+  function cancelPendingRoute() {
+    if (!releaseRoute) return;
+    ++navAttempt;
+    clearPendingRoute();
+  }
   function navigate(input) {
     window.DiscoveryViewScroll?.capture();
     const path = canonical(input), found = resolve(path);
     shell.dataset.route = path;
     const attempt = ++navAttempt;
+    clearPendingRoute();
     if (!found) {
       // A route that belongs to a module index.html appends after the first route paint can
       // be clicked before that module lands: hold the navigation until it registers instead
       // of painting the unavailable page.
       const pendingModules = window.DiscoveryRouteModulesReady;
       if (pendingModules && !pendingModules.discoverySettled) {
+        releaseRoute = window.DiscoveryLoading?.route(path);
         pendingModules.then(() => { if (attempt === navAttempt) navigate(path); });
         return true;
       }
@@ -231,7 +243,7 @@
     icon.classList.add('navigation-arrow');
     return icon;
   }
-  window.DiscoveryApp = { registerRoute, navigate, createPage, open, request, readPublicDocument, getUser, record, scopedPath, scopedFetch, setLobbyTier, createNavigationArrow,
+  window.DiscoveryApp = { registerRoute, navigate, cancelPendingRoute, createPage, open, request, readPublicDocument, getUser, record, scopedPath, scopedFetch, setLobbyTier, createNavigationArrow,
     t: (...args) => window.DiscoveryLocale.t(...args), locale: () => window.DiscoveryLocale.locale(),
     message: (...args) => window.DiscoveryLocale.message(...args), setText: (...args) => window.DiscoveryLocale.setText(...args),
     formatNumber: (...args) => window.DiscoveryLocale.formatNumber(...args), formatDate: (...args) => window.DiscoveryLocale.formatDate(...args),
@@ -245,14 +257,18 @@
   // deep link must render that view instead of always landing on home. Deferred
   // scripts run before DOMContentLoaded, so every module has registered by then —
   // except the route modules that index.html appends after the first route paint.
+  const initialAttempt = navAttempt;
   const bootPath = location.pathname + location.search + location.hash;
+  if (bootPath !== '/' && !initialDocument && window.DiscoveryLoading) releaseRoute = window.DiscoveryLoading.route(bootPath);
   const boot = () => {
+    if (navAttempt !== initialAttempt) return;
     // History restoration may have opened this exact MCTS view before the
     // startup timer. Keep its in-flight read and its scroll position.
     if (window.DiscoveryApi?.mctsRead && currentPath === bootPath &&
         viewPaths.get(shell.dataset.view) === bootPath &&
         /^\/(?:players|matches)\/[1-9]\d*(?:[/?#]|$)/.test(bootPath)) return;
     if ((bootPath !== '/' || initialDocument) && resolve(bootPath)) navigate(bootPath);
+    else clearPendingRoute();
   };
   const routeModules = window.DiscoveryRouteModulesReady;
   const enterRoute = () => {

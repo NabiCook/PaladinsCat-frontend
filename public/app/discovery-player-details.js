@@ -5,6 +5,10 @@
   const U = window.DiscoveryPlayers;
   if (!U) return;
   const {App,t,ui,locale,n,num,fmt,rate,date,rows,button,link,paragraph,page,header,panel,state,failure,table,metrics,field,select,pager,privateName,displayPlayer,playerLink,matchRows,begin,loadView}=U;
+  function loading(host, label, kind = 'compact') {
+    state(host, label);
+    window.DiscoveryLoading?.show(host, kind);
+  }
   const positive = value => /^[1-9]\d*$/.test(String(value));
   const profileTabs = [['','Overview'],['matches','Match history'],['champions','Champions'],['loadouts','Loadouts'],['friends','Friends'],['relationships','Relationships'],['evidence','Evidence']];
   const profileTabKeys={"":"playerFriends.profile","matches":"generated.players.matches","champions":"common.playerChampions.title","loadouts":"generated.players.loadouts","friends":"playerFriends.title","relationships":"common.relationships.title","evidence":"moderation.evidencePortal"};
@@ -126,7 +130,7 @@
     let working=false,until=Date.now()+cooldownSeconds(freshness)*1000;
     const control=button(label,async()=>{
       if(working||Date.now()<until)return;
-      if(feedback){feedback.open(control);state(notice,tr('generated.players.loading','Loading…'));}
+      if(feedback){feedback.open(control);loading(notice,tr('generated.players.loading','Loading…'));}
       working=true;control.disabled=true;
       await accountAction(ctx,notice,async()=>{
         const data=await App.request(endpoint,{method:'POST',timeoutMs,retries:0});
@@ -146,7 +150,7 @@
     const details=n('details','players-section');details.append(n('summary','players-inline-link',tr('common.nameHistory.history','Name history')));const output=n('div');details.append(output);ctx.body.append(details);
     if(isolatedPreview()){output.append(paragraph(previewUnavailable('history')));return;}
     let pageNumber=1,working=false,started=false,entries=[];
-    async function load(){if(working)return;working=true;state(output,tr('common.nameHistory.loading','Loading name history…'));try{const data=rows(await App.request('/player-ext/name-history/'+id+'?page='+pageNumber+'&perPage=20'));if(!active(ctx))return;entries.push(...data);output.replaceChildren();table(output,[tr('generated.champions.name',ui('generated.champions.name','Name')),tr('generated.players.firstObserved','Observed from'),tr('generated.players.lastObserved','Last seen')],entries.map(row=>[row.name,date(row.used_from),date(row.used_to)]),tr('common.nameHistory.title','Name history'));if(data.length===20)output.append(button(tr('common.nameHistory.more','Show more'),()=>{pageNumber++;void load();}));}catch(error){if(active(ctx))failure(output,error,load);}finally{working=false;}}
+    async function load(){if(working)return;working=true;loading(output,tr('common.nameHistory.loading','Loading name history…'),'table');try{const data=rows(await App.request('/player-ext/name-history/'+id+'?page='+pageNumber+'&perPage=20'));if(!active(ctx))return;entries.push(...data);output.replaceChildren();table(output,[tr('generated.champions.name',ui('generated.champions.name','Name')),tr('generated.players.firstObserved','Observed from'),tr('generated.players.lastObserved','Last seen')],entries.map(row=>[row.name,date(row.used_from),date(row.used_to)]),tr('common.nameHistory.title','Name history'));if(data.length===20)output.append(button(tr('common.nameHistory.more','Show more'),()=>{pageNumber++;void load();}));}catch(error){if(active(ctx))failure(output,error,load);}finally{working=false;}}
     details.addEventListener('toggle',()=>{if(details.open&&!started){started=true;void load();}});
   }
   const reportActions = {
@@ -213,7 +217,7 @@
   async function profileControls(ctx,id,raw,player) {
     const identity=n('section','players-panel players-profile-hero'),person=n('div','players-profile-person'),art=n('div','players-profile-art'),copy=n('div','players-profile-copy'),toolbar=n('div','players-controls players-profile-toolbar');const nameLine=n('div','players-profile-name-line');nameLine.append(ctx.main.querySelector('h1'));const platform=String(player.platform||'').toLowerCase().replace(/[\s_-]+/g,'');const platformFile=platform.includes('steam')?'Steam':platform.includes('epic')?'Epic_Games':platform.includes('playstation')||['psn','ps4','ps5'].includes(platform)?'PlayStation':platform.includes('xbox')?'Xbox':platform.includes('hirez')||platform==='pc'?'HiRez_PC':null;if(platformFile){const icon=n('img','players-profile-platform');icon.src='/images/icons/platform/Platform_'+platformFile+'.avif';icon.alt=player.platform;nameLine.prepend(icon);}copy.append(nameLine);void identityArt(ctx,art,player,mctsMode()?player.avatar_id:null);if(player.title)copy.append(profileTitle(player.title));if(player.personal_status_message)copy.append(paragraph(player.personal_status_message));if(player.loading_frame)copy.append(paragraph(player.loading_frame));person.append(art,copy);identity.append(person,toolbar);
     const status=raw.presence,statusKeys=['offline','lobby','selection','match','online','unknown'];const presence=n('span','players-meta',status?tr('common.playerPresence.'+(statusKeys[status.status]||'unknown'),status.status_string||'Unknown'):tr('common.playerPresence.unavailable','Presence unavailable'));presence.title=raw.statusRefresh?.error||'';presence.setAttribute('role','status');toolbar.append(presence);
-    const currentFeedback=profileDialog(ctx,tr('generated.players.current','Current')),notice=currentFeedback.content;const current=button(tr('generated.players.current','Current'),async()=>{if(current.disabled)return;currentFeedback.open(current);current.disabled=true;state(notice,tr('generated.players.loading','Loading…'));try{const data=await App.request('/live/players/'+id+(mctsMode()?'?source=mcts':'?refresh=true'),{timeoutMs:60000});if(!active(ctx))return;notice.replaceChildren();if(data.source==='mcts'&&String(data.player_id)===String(id)&&[0,4].includes(data.presence?.status)){
+    const currentFeedback=profileDialog(ctx,tr('generated.players.current','Current')),notice=currentFeedback.content;const current=button(tr('generated.players.current','Current'),async()=>{if(current.disabled)return;currentFeedback.open(current);current.disabled=true;loading(notice,tr('generated.players.loading','Loading…'));try{const data=await App.request('/live/players/'+id+(mctsMode()?'?source=mcts':'?refresh=true'),{timeoutMs:60000});if(!active(ctx))return;notice.replaceChildren();if(data.source==='mcts'&&String(data.player_id)===String(id)&&[0,4].includes(data.presence?.status)){
         const label=tr('common.playerPresence.'+statusKeys[data.presence.status],data.presence.status_string);
         presence.textContent=label;
         notice.append(paragraph(label));
@@ -381,7 +385,7 @@
     const details=n('details','players-section');details.append(n('summary','players-inline-link',tr(isChampions?'playerTrends.championTitle':'playerTrends.title',isChampions?'Champion trends':'Player trends')));const controls=n('div','players-controls'),output=n('div'),selection=n('div','players-inline-list');details.append(controls,selection,output);ctx.body.append(details);let ready=false,days=30,queue=486,metric='elo',mode='daily',selected=[],sequence=0,controller;
     const labels={elo:['playerTrends.elo','ELO'],winRate:['common.metrics.winRate','Win rate'],dpm:['common.metrics.dpm','Damage / min'],wpm:['common.metrics.wpm','Weapon / min'],apm:['common.metrics.apm','Ability / min'],hpm:['common.metrics.hpm','Healing / min'],shpm:['common.metrics.shpm','Self healing / min'],spm:['common.metrics.spm','Shielding / min'],gpm:['common.metrics.gpm','Credits / min'],egpm:['common.metrics.egpm','Effective credits / min'],kda:['common.metrics.kda','KDA'],kpm:['common.metrics.kpm','Kills / min'],deaths_per_minute:['common.metrics.deathsPerMinute','Deaths / min']};
     let refs,source;const name=championId=>championId===0?tr('playerTrends.account','Account'):refs?.ids.get(championId)?.name||String(championId);
-    const load=async()=>{controller?.abort();controller=new AbortController();const seq=++sequence;state(output,tr('generated.players.loading','Loading…'));try{const query=new URLSearchParams({days:String(days),queueId:String(queue)});if(selected.length)query.set('championIds',[...selected].sort((a,b)=>a-b).join(','));const data=source?mctsTrendWindow(source,queue,days):await App.request('/players/'+id+'/trends?'+query,{signal:controller.signal});if(!active(ctx)||seq!==sequence)return;if(!source&&(!Array.isArray(data.buckets)||!Array.isArray(data.totals)||!Array.isArray(data.globalTotals)))throw new Error('Invalid trend response');output.replaceChildren();const ids=selected.length?selected:[0],series=trendSeries(data,ids,metric,mode);trendPlot(output,series,ids,name,metric);const format=value=>metric==='winRate'?rate(value):fmt(value);
+    const load=async()=>{controller?.abort();controller=new AbortController();const seq=++sequence;loading(output,tr('generated.players.loading','Loading…'),'table');try{const query=new URLSearchParams({days:String(days),queueId:String(queue)});if(selected.length)query.set('championIds',[...selected].sort((a,b)=>a-b).join(','));const data=source?mctsTrendWindow(source,queue,days):await App.request('/players/'+id+'/trends?'+query,{signal:controller.signal});if(!active(ctx)||seq!==sequence)return;if(!source&&(!Array.isArray(data.buckets)||!Array.isArray(data.totals)||!Array.isArray(data.globalTotals)))throw new Error('Invalid trend response');output.replaceChildren();const ids=selected.length?selected:[0],series=trendSeries(data,ids,metric,mode);trendPlot(output,series,ids,name,metric);const format=value=>metric==='winRate'?rate(value):fmt(value);
         if(isChampions){if(!output.querySelector('svg'))output.append(paragraph(tr('playerTrends.empty','No trend data available.')));else{const legend=n('div','players-champion-trend-legend');for(const championId of ids)legend.append(n('span','players-meta',name(championId)));output.append(legend);}}
         else table(output,[tr('generated.matches.date.eb9a4bc','Date'),...ids.map(name)],series.map(point=>[source?point.date:date(point.date+'T00:00:00Z'),...ids.map(championId=>format(point[championId]))]),tr('playerTrends.title','Player trends'));
         if(metric!=='elo'){const target=isChampions?n('details','players-section players-profile-trend-details'):output;if(isChampions)target.append(n('summary','players-inline-link',tr('generated.matches.details','Details')));trendDetails(target,data,ids,name,metric);if(isChampions)output.append(target);}
@@ -399,7 +403,7 @@
       ready=true;
       try{
         if(mctsMode()){
-          state(output,tr('generated.players.loading','Loading…'));
+          loading(output,tr('generated.players.loading','Loading…'),'table');
           source=await mctsTrendSource(ctx,id);
           if(!active(ctx))return;
           if(!source.metric){state(output,tr('playerTrends.empty','No trend data available.'));return;}
@@ -684,7 +688,7 @@
     const card=panel();card.classList.add('players-profile-relationships');card.setAttribute('aria-label',tr('common.relationships.title','Player relationships'));
     const controls=n('div','players-profile-scope'),output=n('div');let details=link(tr('generated.matches.details','Details'),'/players/'+id+'/relationships?scope=ranked','players-inline-link players-profile-details-link');card.append(controls,output,details);let scope='ranked',seq=0;
     const load=async()=>{const current=++seq;controls.replaceChildren(n('span','players-profile-scope-label',tr('common.relationships.title','Player relationships')));for(const value of ['ranked','casual']){const b=button(value==='ranked'?tr('stats.scope.ranked','Ranked'):tr('stats.scope.casual','Casual'),()=>{if(scope!==value){scope=value;void load();}});b.classList.toggle('is-active',scope===value);b.setAttribute('aria-pressed',String(scope===value));controls.append(b);}
-      const updated=link(tr('generated.matches.details','Details'),'/players/'+id+'/relationships?scope='+scope,'players-inline-link players-profile-details-link');details.replaceWith(updated);details=updated;state(output,tr('generated.players.loading','Loading…'));
+      const updated=link(tr('generated.matches.details','Details'),'/players/'+id+'/relationships?scope='+scope,'players-inline-link players-profile-details-link');details.replaceWith(updated);details=updated;loading(output,tr('generated.players.loading','Loading…'),'table');
       try {const data=await App.request('/coplay/summary/'+id+'?limit=4&contract=metrics-v3&scope='+scope,{timeoutMs:30000});if(!active(ctx)||current!==seq)return;output.replaceChildren();const total=data.totals||{},team=num(total.teammate_matches),opponents=num(total.opponent_matches),party=num(total.party_metric_matches),wins=num(total.party_wins),den=(team??0)+(opponents??0),share=den>0?100*(team??0)/den:50;
         const layout=n('div','players-profile-rel-layout'),icon=n('span','players-profile-rel-icon'),content=n('div','players-profile-rel-content');icon.innerHTML=profileIcons.relationships;layout.append(icon,content);
         content.append(n('p','players-profile-rel-description',tr(scope==='ranked'?'common.relationships.description':'common.relationships.casualDescription',scope==='ranked'?'Ranked teammate, opponent and party history.':'Casual teammate, opponent and party history.')));
@@ -740,7 +744,7 @@
     const recent=button(mctsMode()?tr('generated.players.recentMatches','Recent matches'):tr('history.recent','Past 30 days'),()=>{older=false;pageNumber=1;void load();}),past=button(tr('history.loadOlderMatches','Load older matches'),()=>{older=true;pageNumber=1;void load();});sources.append(recent,past,link(tr('generated.stats.playerCharts','Player charts'),'/stats/player/'+id+'/charts','players-inline-link'));
     const loader=window.DiscoveryArchive.createLoader({request:mctsMode()?async path=>path.startsWith('/archive/')&&!isolatedPreview()?App.request(path):publicRead(await previewRead(path),id):App.request,current:()=>active(ctx),changed:async result=>{
       output.setAttribute('aria-busy',String(result.status==='loading'));recent.disabled=result.status==='loading';past.disabled=result.status==='loading';recent.setAttribute('aria-pressed',String(!older));past.setAttribute('aria-pressed',String(older));title.textContent=older?tr('history.older','Older'):tr('generated.players.recentMatches','Recent matches');controls.replaceChildren();
-      if(result.status==='loading'){state(output,tr('generated.players.loading','Loading…'));return;}
+      if(result.status==='loading'){loading(output,tr('generated.players.loading','Loading…'),'table');return;}
       if(result.status==='error'){if(mctsMode()&&previewDenied(result.error)){clearPreview(ctx,id,result.error);return;}failure(output,result.error,()=>loader.retry());return;}
       if(result.status!=='ready')return;
       let rawEntries;try{rawEntries=mctsMode()&&!older?recentRows(result.data,id,await championReferences().catch(()=>null),ctx.mctsIdentity.match_metrics):mcts?window.DiscoveryArchive.mctsHistory(result.data,id):rows(result.data);}catch(error){failure(output,error,()=>loader.retry());return;}if(!active(ctx)||loader.snapshot()!==result)return;let references=null;if(rawEntries.some(row=>!row.champion_name&&positive(row.champion_id))){try{references=await championReferences();}catch{}if(!active(ctx)||loader.snapshot()!==result)return;}const entries=[...new Map(rawEntries.map(row=>[String(row.match_id),references&&!row.champion_name?championIdentity(row,references):row])).values()];output.replaceChildren();
@@ -772,7 +776,7 @@
     }:App.request;
     const loader=window.DiscoveryArchive.createLoader({request,current:()=>active(ctx),changed:result=>{
       const busy=result.status==='loading';ctx.body.setAttribute('aria-busy',String(busy));output.setAttribute('aria-busy',String(busy));recent.disabled=busy;past.disabled=busy||!!window.DiscoveryApi?.mctsRead;recent.setAttribute('aria-pressed',String(!older));past.setAttribute('aria-pressed',String(older));controls.replaceChildren();
-      if(busy){state(output,tr('generated.players.loading','Loading…'));return;}
+      if(busy){loading(output,tr('generated.players.loading','Loading…'),'table');return;}
       if(result.status==='error'){failure(output,result.error,()=>loader.retry());return;}
       if(result.status!=='ready')return;output.replaceChildren();const entries=rows(result.data);
       const queue=params.get('queue');
@@ -834,7 +838,7 @@
     const load=async()=>{
       controller?.abort();controller=new AbortController();
       const current=++sequence;
-      state(output,tr('generated.players.loading','Loading…'));
+      loading(output,tr('generated.players.loading','Loading…'),'table');
       try{
         if(mctsMode()&&!source){
           source=await mctsTrendSource(ctx,id);
@@ -1328,6 +1332,16 @@
     }finally{if(ctx.current()){shellBody.setAttribute('aria-busy','false');ctx.body.setAttribute('aria-busy','false');}}
   }
   async function profileContent(ctx,id,child,url,raw,player){
+    // The profile is already usable. Only the selected tab is waiting.
+    const pending = child && child !== 'matches'
+      ? window.DiscoveryLoading?.show(ctx.body, child === 'loadouts' ? 'cards' : 'table') : null;
+    try {
+      await renderProfileContent(ctx,id,child,url,raw,player);
+    } finally {
+      pending?.remove();
+    }
+  }
+  async function renderProfileContent(ctx,id,child,url,raw,player){
     if(!child) {
       renderProfileOverview(ctx,id,raw,player);
     } else if(child==='matches') {

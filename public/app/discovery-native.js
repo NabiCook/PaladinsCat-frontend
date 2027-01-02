@@ -14,7 +14,7 @@
   const text=(key,fallback,values)=>A.message(key,values,fallback);
   const fmt=value=>value!=null&&value!==''&&Number.isFinite(Number(value))?A.formatNumber(Number(value)):'—';
   const attribute=(element,name,value)=>value?.discoveryMessage?window.DiscoveryLocale.bind(element,value.key,value.fallback,name,value.values,true):element.setAttribute(name,value);
-  const numberText=(element,value)=>{if(!element)return;element.dataset.nativeNumber=value==null?"":String(value);A.setText(element,fmt(value));};
+  const numberText=(element,value)=>{if(!element)return;delete element.dataset.loading;element.dataset.nativeNumber=value==null?"":String(value);A.setText(element,fmt(value));};
   // A single rolling observation supplies both metrics on Home and Realm.
   // The overview fallback keeps the strip usable with older API revisions.
   const panels = new Set();
@@ -76,7 +76,10 @@
         text('discovery.home.publicPlayers','Observed public players') :
         text('discovery.home.matchesPlayed','Matches played'));
       const value=el.querySelector('strong');
-      if (value) value.textContent='…';
+      if (value) {
+        value.textContent='…';
+        value.dataset.loading='true';
+      }
     });
     if(chart){
       chart.removeAttribute('role');chart.removeAttribute('aria-label');

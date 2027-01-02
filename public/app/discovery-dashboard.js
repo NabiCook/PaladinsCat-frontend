@@ -100,6 +100,7 @@
   }
 
   function setView(view) {
+    window.DiscoveryApp?.cancelPendingRoute?.();
     const inSearch = view === "search";
     const inLeaderboard = view === "leaderboard";
     const inChampions = view === "champions";
@@ -296,6 +297,7 @@
     resultList.setAttribute("aria-busy", "true");
     emptyMessage.hidden = false;
     nativeText(emptyMessage, M("generated.search.searching", undefined, "Searching…"));
+    const pendingResults = window.DiscoveryLoading?.show(resultList, 'rows');
     try {
       const [logic, references] = await searchLogic();
       let returned = [], bundled = [];
@@ -333,6 +335,7 @@
         emptyMessage.append(" ", account);
       }
     } finally {
+      pendingResults?.remove();
       if (current()) resultList.setAttribute("aria-busy", "false");
     }
   }
@@ -1520,6 +1523,7 @@
     championCount.textContent = "";
     championGrid.setAttribute("aria-busy", "true");
     championGrid.replaceChildren();
+    window.DiscoveryLoading?.show(championGrid, 'cards');
     championCatalogRequest = fetch("/data/champion-data.json", {
       headers: { Accept: "application/json" },
     })
@@ -1685,6 +1689,7 @@
     const content = isMaps ? mapGrid : itemGroups;
     nativeText(status, M("async.loading", undefined, "Loading…"));
     content.setAttribute("aria-busy", "true");
+    const pending = window.DiscoveryLoading?.show(content, 'cards');
     referenceRequests[view] = fetchReference(view).then(() => {
       if (isMaps) renderMaps(); else renderItems();
     }).catch(() => {
@@ -1694,7 +1699,7 @@
       retry.type = "button";
       retry.addEventListener("click", () => { void loadReference(view); });
       status.append(retry);
-    }).finally(() => content.setAttribute("aria-busy", "false"));
+    }).finally(() => { pending?.remove(); content.setAttribute("aria-busy", "false"); });
     return referenceRequests[view];
   }
 
