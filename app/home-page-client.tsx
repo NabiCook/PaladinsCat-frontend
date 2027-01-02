@@ -442,44 +442,6 @@ export default function HomePage({ children }: { children?: ReactNode }) {
           ))}
         </motion.div>
         {children}
-
-        <div hidden>
-        <motion.h2
-          initial={animateHome ? { opacity: 0, y: 18 } : false}
-          whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true, amount: 0.6 }}
-          transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}
-          className="mx-auto mt-28 max-w-2xl text-center text-3xl font-bold tracking-tight text-pc-text drop-shadow-[0_2px_6px_rgba(0,0,0,0.7)] sm:mt-32 sm:text-4xl"
-        >
-          <span className="pc-home-third-accent block">{t("home.communityTitleLead")}</span>
-          <span className="mt-1 block">{t("home.communityTitleRest")}</span>
-        </motion.h2>
-
-        <motion.a
-          href="https://discord.gg/YPXJEaNPPe"
-          target="_blank"
-          rel="noopener noreferrer"
-          initial={animateHome ? { opacity: 0, y: 18 } : false}
-          whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true, amount: 0.25 }}
-          transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}
-          whileHover={reduceMotion ? undefined : { y: -4 }}
-          whileTap={reduceMotion ? undefined : { scale: 0.985 }}
-          className="pc-glass pc-home-feature-card group mx-auto mt-10 flex max-w-2xl flex-col items-center gap-6 rounded-2xl border border-white/5 p-8 text-center shadow-lg transition-shadow duration-300 hover:shadow-pc-card-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pc-accent sm:mt-12 sm:flex-row sm:p-10 sm:text-left"
-        >
-          <Image
-            src="/images/projects/tempest.avif"
-            alt={t("home.tempestLogoAlt")}
-            width={128}
-            height={128}
-            className="h-32 w-32 shrink-0 rounded-2xl object-cover drop-shadow-[0_5px_14px_rgba(0,0,0,0.4)]"
-          />
-          <div>
-            <h3 className="text-3xl font-bold tracking-tight text-pc-text sm:text-4xl">{t("home.communityTempestTitle")}</h3>
-            <p className="mt-3 text-base leading-6 text-pc-text-secondary">{t("home.communityTempestDescription")}</p>
-          </div>
-        </motion.a>
-        </div>
       </section>
 
     </div>
