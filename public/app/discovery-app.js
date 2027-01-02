@@ -84,7 +84,7 @@
   // the dashboard's view-history manager (discovery-dashboard.js), which already
   // owns back/forward and scroll restoration: each entry carries its path and
   // that path is published as the URL there, so the router only resolves here.
-  let navAttempt = 0, releaseRoute;
+  let navAttempt = 0, restoredAttempt = 0, releaseRoute;
   function clearPendingRoute() {
     releaseRoute?.();
     releaseRoute = undefined;
@@ -249,7 +249,7 @@
     formatNumber: (...args) => window.DiscoveryLocale.formatNumber(...args), formatDate: (...args) => window.DiscoveryLocale.formatDate(...args),
     timeZone: () => window.DiscoveryLocale.timeZone(), setLocale: code => window.DiscoveryLocale.setLocale(code),
     snapshot: view => viewPaths.has(view) ? { view, path: viewPaths.get(view) } : view,
-    restore: path => { restorePath = path; return navigate(path); },
+    restore: path => { restorePath = path; restoredAttempt = navAttempt + 1; return navigate(path); },
     isRestoring: path => restorePath === path,
     hasView: view => pages.has(view), hasRoute: path => Boolean(resolve(path)), routes: () => routes.map(r => String(r.pattern)), currentPath: () => currentPath };
   registerRoute('/', () => document.querySelector('[data-search-home]')?.click());
@@ -257,11 +257,12 @@
   // deep link must render that view instead of always landing on home. Deferred
   // scripts run before DOMContentLoaded, so every module has registered by then —
   // except the route modules that index.html appends after the first route paint.
-  const initialAttempt = navAttempt;
   const bootPath = location.pathname + location.search + location.hash;
   if (bootPath !== '/' && !initialDocument && window.DiscoveryLoading) releaseRoute = window.DiscoveryLoading.route(bootPath);
   const boot = () => {
-    if (navAttempt !== initialAttempt) return;
+    // Explicit navigation supersedes boot. A restored history entry still
+    // needs reconciliation with the URL of the initial document.
+    if (navAttempt !== restoredAttempt) return;
     // History restoration may have opened this exact MCTS view before the
     // startup timer. Keep its in-flight read and its scroll position.
     if (window.DiscoveryApi?.mctsRead && currentPath === bootPath &&
