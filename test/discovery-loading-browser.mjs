@@ -108,13 +108,22 @@ try {
   await page.locator('[data-search-page-results][aria-busy="false"]').waitFor({ state: "attached" });
   await go("/search?q=zzfastresponse");
   await settled();
-  const module = pause("/app/discovery-player-details.js");
+  const chat = pause("/api/community/chat");
+  await go("/community/chat");
+  await active.locator('[role="log"] .discovery-skeleton').waitFor();
+  await chat.started;
+  chat.release();
+  await settled();
+  assert.equal(await active.locator('[role="log"]').count(), 1);
+  console.log("Chat error cleared the initial connecting state.");
+
+  const routeModule = pause("/app/discovery-player-details.js");
   await page.goto(base + "/players/" + PROFILE_CAPTURE.player_id, { waitUntil: "domcontentloaded" });
-  await module.started;
+  await routeModule.started;
   await page.locator(".discovery-route-pending").waitFor();
   await page.locator("[data-search-home]").click();
   await settled();
-  module.release();
+  routeModule.release();
   await page.evaluate(() => window.DiscoveryRouteModulesReady);
   assert.equal(await page.locator(".dashboard-shell").getAttribute("data-view"), "dashboard");
   assert.equal(await page.locator(".discovery-route-pending").count(), 0);

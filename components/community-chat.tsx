@@ -11,6 +11,7 @@ import { useAuth } from "@/lib/auth-context";
 import { useLocalization } from "@/lib/localization-context";
 import { chatEvents, chatHistory, deleteChatMessage, normalizeChatMessage, sendChatMessage, type ChatMessage } from "@/lib/community-chat";
 import { mergeChatMessages } from "@/lib/chat-messages";
+import { SkeletonLine } from "@/components/ui/skeleton";
 import { VerifiedPlayerBadge } from "@/components/player-name";
 
 /**
@@ -116,12 +117,19 @@ export default function CommunityChat() {
       <div><h2 id="community-chat-title" className="pc-card-title">{t("community.globalChat")}</h2><p className="text-sm text-pc-text-secondary">{t("community.chatDescription")}</p></div>
       <span role="status" className={`text-sm ${status === "live" ? "text-pc-accent" : "text-pc-text-muted"}`}>{t(`community.${status}`)}</span>
     </header>
-    <div ref={scroller} role="log" aria-label={t("community.globalChat")} aria-live="polite" aria-relevant="additions text" className="h-80 overflow-y-auto overscroll-contain px-4 py-3 sm:h-96" onScroll={() => {
+    <div ref={scroller} role="log" aria-busy={loading || older} aria-label={t("community.globalChat")} aria-live="polite" aria-relevant="additions text" className="h-80 overflow-y-auto overscroll-contain px-4 py-3 sm:h-96" onScroll={() => {
       const el = scroller.current;
       if (el) { follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64; if (follow.current) setUnseen(false); }
     }}>
-      {hasMore && <button type="button" onClick={loadOlder} disabled={older} className="mb-3 w-full text-sm text-pc-accent disabled:opacity-50">{t("community.olderMessages")}</button>}
-      {loading ? <p className="text-sm text-pc-text-secondary">{t("community.connecting")}</p> : !visibleMessages.length && <p className="py-10 text-center text-sm text-pc-text-secondary">{t("community.chatEmpty")}</p>}
+      {hasMore && <button type="button" onClick={loadOlder} disabled={older} aria-busy={older} className="mb-3 w-full text-sm text-pc-accent disabled:opacity-50">{t("community.olderMessages")}</button>}
+      {older && <SkeletonLine className="mb-3" />}
+      {loading ? (
+        <div className="space-y-4" aria-hidden="true">
+          <SkeletonLine className="w-2/3" />
+          <SkeletonLine />
+          <SkeletonLine className="w-4/5" />
+        </div>
+      ) : !visibleMessages.length && <p className="py-10 text-center text-sm text-pc-text-secondary">{t("community.chatEmpty")}</p>}
       {visibleMessages.map((message) => <article key={message.id} className="group py-2">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
           <span className="inline-flex items-center gap-1 font-semibold text-pc-text">{message.username}{message.linked_player_id != null && <VerifiedPlayerBadge />}</span>

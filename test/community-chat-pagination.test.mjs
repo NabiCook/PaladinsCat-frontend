@@ -61,6 +61,8 @@ async function setup() {
     react,
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "next/link": { default: "a" },
+    "@/components/ui/skeleton": { SkeletonLine: "skeleton-line" },
+    "@/lib/api-errors": { formatApiErrorMessage: (error, _t, fallback) => error?.message || fallback },
     "@/lib/auth-context": { useAuth: () => ({ user: { id: 7 } }) },
     "@/lib/localization-context": { useLocalization: () => ({ t: (key) => key, formatDateTime: (value) => value }) },
     "@/components/player-name": { VerifiedPlayerBadge: () => null },
@@ -104,10 +106,15 @@ async function setup() {
       if (found) return found;
     }
   }
-  render();
+  const initial = render();
+  assert.equal(find(initial, node => node.props?.role === "log").props["aria-busy"], true);
+  assert.ok(find(initial, node => node.type === "skeleton-line"));
   mounted = true;
   const cleanup = effects[0]();
   await new Promise((resolve) => setImmediate(resolve));
+  const settled = render();
+  assert.equal(find(settled, node => node.props?.role === "log").props["aria-busy"], false);
+  assert.equal(find(settled, node => node.type === "skeleton-line"), undefined);
   return {
     render, cleanup, requests, mutations, sent, deleted,
     find: (predicate) => find(render(), predicate),
