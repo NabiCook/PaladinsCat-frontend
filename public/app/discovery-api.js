@@ -97,7 +97,7 @@
   const provider = typeof document !== 'undefined' &&
     document.querySelector?.('meta[name="pc-data-source"]')?.content;
   const mctsPreview = provider === 'mcts-preview' || provider === 'mcts-live';
-  const loadMcts = () => import('./discovery-mcts-live.mjs?v=1');
+  const loadMcts = () => import('./discovery-mcts-live.mjs?v=2');
   const mctsRead = provider === 'mcts-live'
     ? async (get, route, deferArena) => (await loadMcts()).websiteRead(get, route, undefined, deferArena)
     : null;

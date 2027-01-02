@@ -205,7 +205,8 @@
   async function matchDetail(path, match) {
     const id = match[1], view = 'match-detail-' + id;
     const params = new URL(path,location.origin).searchParams, older = params.get('source') === 'archive';
-    const preview = !older && window.DiscoveryApi?.mctsPreview === true;
+    const stored = !older && params.get('source') === 'stored';
+    const preview = !older && !stored && window.DiscoveryApi?.mctsPreview === true;
     const candidate = params.get('player');
     const player = preview && /^[1-9]\d*$/.test(candidate) && Number.isSafeInteger(Number(candidate)) ? candidate : null;
     const reference = preview && params.get('reference') === 'tempest';
@@ -218,7 +219,7 @@
     const share = el('button','dashboard-share-link',message('discovery.match.share','Copy link'));
     share.type='button'; share.setAttribute('aria-live','polite');
     share.addEventListener('click', async () => {
-      const url = location.origin + '/matches/' + id + (older ? '?source=archive' : context ? '?' + context : '');
+      const url = location.origin + '/matches/' + id + (older ? '?source=archive' : stored ? '?source=stored' : context ? '?' + context : '');
       try { await navigator.clipboard.writeText(url); }
       catch { const box = el('input','dashboard-share-fallback'); box.value = url; box.readOnly = true; host.append(box); box.select(); try { document.execCommand('copy'); } catch {} box.remove(); }
       share.textContent = message('discovery.match.share.copied','Link copied');
@@ -229,7 +230,7 @@
     olderAction.type='button';
     olderAction.addEventListener('click',()=>{if(older)void load(true);else A.navigate('/matches/'+id+'?source=archive');});
     actions.append(share);
-    if(!older && !preview) actions.append(olderAction);
+    if(!older && !preview && !stored) actions.append(olderAction);
     host.append(actions, output);
     A.open(view);
     const leave=()=>{if(A.currentPath()!==path){requestController?.abort();document.removeEventListener('discovery:view-changed',leave);}};

@@ -964,7 +964,7 @@ const valuesOf = (host, selector = 'dd') => queryAll(host, selector).map(cell =>
 // The real website mapper accepts the current document's archive validator.
 // Pass the VM's validator explicitly so the ESM sees the same document.
 const liveProfile = previewBase + '?source=mcts&live=1';
-const liveMatches = previewBase + '/matches?source=mcts&live=1&limit=25&offset=0&labels=1';
+const liveMatches = previewBase + '/matches?source=mcts&live=1&limit=50&offset=0&labels=1';
 const siteEvidence = previewBase + '/evidence';
 function liveSite(data = {}) {
   const spa = previewSpa({
@@ -1076,9 +1076,69 @@ test('MCTS live site exposes the evidence tab only for existing records and rend
   assert.ok(!queryAll(empty.page('player-' + PID + '-matches'), 'a').some(a => a.href === siteEvidence));
 });
 
+test('the UTC retention day is inclusive and expired live events stay available only on expansion', async () => {
+  const { sandbox } = liveSite();
+  const boundary = Date.parse('2026-11-13T00:00:00Z');
+  const event = (n,ms) => historyEntry(n,{ entry_datetime:new Date(ms).toISOString() });
+  const read = sandbox.DiscoveryArchive.matchWindow(PID,async path=>path.startsWith('/archive')
+    ? [{match_id:'12',entry_datetime:new Date(boundary-1).toISOString()}] : [],
+    async path=>path.includes('retained=1') ? [] : [event(13,boundary),event(12,boundary-1),event(11,boundary-2)],
+    Date.parse('2026-12-13T23:59:59Z'));
+  const options={signal:new AbortController().signal};
+  const ids=async older=>Array.from((await read({older,page:1,limit:25},options)).entries,r=>Number(r.match_id));
+  assert.deepEqual(await ids(false),[13]);
+  assert.deepEqual(await ids(true),[12,11]);
+});
+
+test('older history pages cross the live window, retained rosters and archive without losing the boundary', async () => {
+  const { sandbox } = liveSite();
+  const now = Date.parse('2026-12-13T12:00:00Z');
+  const event = n => historyEntry(n, {entry_datetime:new Date(now - (200-n)*60000).toISOString()});
+  const live = Array.from({length:50}, (_,i)=>event(200-i));
+  const retained = Array.from({length:101}, (_,i)=>event(200-i));
+  let fail = true, historyCalls = 0;
+  const calls=[];
+  const get = async path => {
+    calls.push(path);
+    const offset=Number(new URL(path,ORIGIN).searchParams.get('offset'));
+    if (path.includes('retained=1')) {
+      if (offset===50 && fail) { fail=false; throw new Error('retry'); }
+      return retained.slice(offset,offset+50);
+    }
+    if (path.startsWith('/archive')) return [{match_id:'80',entry_datetime:'2026-10-02T00:00:00Z'}];
+    return [{match_id:'100',entry_datetime:event(100).entry_datetime},{match_id:'90',entry_datetime:'2026-11-13T00:00:00Z'}];
+  };
+  const load = sandbox.DiscoveryArchive.matchWindow(PID,get,async path=>{
+    if(path.includes('retained=1'))return get(path);
+    historyCalls++;return live;
+  },now);
+  const fetchPage=(older,page)=>load({older,page,limit:25},{signal:new AbortController().signal});
+  assert.equal((await fetchPage(false,1)).more,true);
+  assert.equal((await fetchPage(false,2)).more,false);
+  assert.deepEqual(calls,[]);
+  await assert.rejects(fetchPage(true,1),/retry/);
+  const first=await fetchPage(true,1);
+  assert.equal(first.entries[0].match_id,150);
+  assert.equal(first.entries.length,25);
+  assert.ok(!calls.some(path=>path.startsWith('/archive')));
+  const second=await fetchPage(true,2), last=await fetchPage(true,3);
+  assert.equal(second.more,true);
+  assert.deepEqual(Array.from(last.entries,r=>Number(r.match_id)),[100,90,80]);
+  assert.equal(last.more,false);
+  assert.equal(new Set([...live,...first.entries,...second.entries,...last.entries].map(r=>String(r.match_id))).size,103);
+  const loaded=calls.length;
+  await fetchPage(false,1);await fetchPage(true,2);
+  assert.equal(calls.length,loaded);
+  assert.equal(historyCalls,1);
+});
+
 test('MCTS live site keeps archive opt-in, provenance links and current history separate', async () => {
-  const archive = '/archive' + previewMatches;
+  const archive = '/archive' + previewHistory;
   const { app } = liveSite({
+    [previewHistory]: [{ match_id: '71', champion_name: 'Cassie', queue_id: 486, map: 'Ranked Serpent Beach', entry_datetime: '2026-11-20T10:00:00Z' }],
+    [previewBase+'/matches?source=mcts&live=1&limit=50&offset=0&retained=1&labels=1']: [
+      ...previewRows, historyEntry(72,{map:'Dawnforge',entry_datetime:'2026-12-05T11:00:00Z'})
+    ],
     [archive]: [{ match_id: 70, player_id: Number(PID), champion_name: 'Cassie', queue_id: 486, entry_datetime: '2026-05-02T10:00:00Z', win_status: 'Winner' }],
   });
   app.navigate(previewBase + '/matches');
@@ -1092,9 +1152,14 @@ test('MCTS live site keeps archive opt-in, provenance links and current history 
   assert.deepEqual(app.requests.filter(r => r.input.startsWith('/archive/')).map(r => r.input), [archive]);
   assert.deepEqual(queryAll(page, 'a').filter(a => a.href.startsWith('/matches/70')).map(a => a.href),
     ['/matches/70?source=archive', '/matches/70?source=archive']);
+  assert.deepEqual(queryAll(page,'.players-profile-mobile-match').map(a=>a.href),[
+    '/matches/72?player='+PID,'/matches/71?source=stored','/matches/70?source=archive'
+  ]);
+  assert.match(page.textContent, /Dawnforge/);
+  assert.match(page.textContent, /Serpent Beach/);
   button('Recent matches').click();
   await settle(8);
-  assert.equal(app.requests.filter(r => r.input === liveMatches).length, 2);
+  assert.equal(app.requests.filter(r => r.input === liveMatches).length, 1);
   assert.deepEqual(queryAll(page, '.players-profile-mobile-match').map(a => a.href).sort(),
     previewRows.map(row => '/matches/' + row.match_id + '?player=' + PID).sort());
   assert.ok(!queryAll(page, 'a').some(a => a.href.includes('source=archive')));

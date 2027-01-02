@@ -34,7 +34,7 @@ function projection(withBuilds) {
 // from a rotation or from the numeric value of an instance.
 const arenas = new Map();
 // A click from an already loaded page should never fetch that same page again.
-let lastHistoryPage = new Set();
+const viewedEvents = new Set();
 function arenaKey(row) {
   const id = Number(row.match_id);
   if (!row.dodged && Number.isSafeInteger(id) && id > 0 &&
@@ -61,7 +61,14 @@ function history(archive, rows, id) {
     arena(result);
     return result;
   });
-  lastHistoryPage = new Set(page.filter(row => !row.dodged).map(row => id + "/" + arenaKey(row)));
+  for (const event of page) {
+    const key = arenaKey(event);
+    if (!key) continue;
+    const identity = id + "/" + key;
+    viewedEvents.delete(identity);
+    viewedEvents.add(identity);
+    if (viewedEvents.size > 500) viewedEvents.delete(viewedEvents.values().next().value);
+  }
   return page;
 }
 
@@ -116,7 +123,7 @@ async function scoreboard(archive, get, raw, id, focus, data, deferArena) {
   // direct URL, only the requested public participant can trigger a map read.
   if (match.map == null && key && arenas.get(key)) match.map = arenas.get(key);
   const needsArena = focus != null && match.map == null && key &&
-    !arenas.has(key) && !lastHistoryPage.has(focus + "/" + key);
+    !arenas.has(key) && !viewedEvents.has(focus + "/" + key);
   if (player && (clockMissing || needsArena)) {
     const lookup = matchEvent(archive, get, match, player, clockMissing ? 2500 : 10000).catch(() => undefined);
     if (!clockMissing && deferArena) {
@@ -152,6 +159,7 @@ export async function websiteRead(get, path, archive = window.DiscoveryArchive, 
     for (const key of ["limit", "offset"]) {
       if (params.has(key)) target += "&" + key + "=" + integer(Number(params.get(key)), key === "limit" ? 1 : 0);
     }
+    if (params.get("retained") === "1") target += "&retained=1";
     return history(archive, await get(target + "&labels=1"), id);
   }
   const [raw, data] = await Promise.all([get(target), kind === "profile" ? null : projection(kind !== "mcts-profile")]);

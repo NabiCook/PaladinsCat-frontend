@@ -729,7 +729,8 @@
   }
   function profileMatchQueue(row) {const box=n('div','players-match-queue'),mode=mctsMode()?historyQueueName(row):Number(row.queue_id)===486?tr('generated.players.ranked','Ranked'):row.queue_id?tr('generated.players.casual','Casual'):tr('generated.players.unknown','Unknown'),map=profileMatchMap(row);box.append(n('span','',mode),n('span','players-meta',map));box.lastChild.title=map;return box;}
   function profileMatchPath(row,older) {
-    const query=mctsMode()&&positive(row.player_id)&&(!older||isolatedPreview())?'?player='+row.player_id:older?'?source=archive':'';
+    if (row.historyOrigin) return '/matches/'+row.match_id+'?source='+row.historyOrigin;
+    const query=mctsMode()&&positive(row.player_id)&&(!older||row.source==='mcts'||isolatedPreview())?'?player='+row.player_id:older?'?source=archive':'';
     return '/matches/'+row.match_id+query;
   }
   function profileMatchMobile(entries,older) {
@@ -742,19 +743,30 @@
   function profileRecentMatches(ctx,id,mcts=false,initialPage=null) {
     const section=n('section','players-profile-recent'),title=n('h2','players-section-title',tr('generated.players.recentMatches','Recent matches')),sources=n('div','players-controls'),output=n('div'),controls=n('div','players-profile-match-controls');section.append(title,sources,output,controls);let pageNumber=1;const limit=25;let older=false;let seeded=initialPage==null;
     const recent=button(mctsMode()?tr('generated.players.recentMatches','Recent matches'):tr('history.recent','Past 30 days'),()=>{older=false;pageNumber=1;void load();}),past=button(tr('history.loadOlderMatches','Load older matches'),()=>{older=true;pageNumber=1;void load();});sources.append(recent,past,link(tr('generated.stats.playerCharts','Player charts'),'/stats/player/'+id+'/charts','players-inline-link'));
-    const loader=window.DiscoveryArchive.createLoader({request:mctsMode()?async path=>path.startsWith('/archive/')&&!isolatedPreview()?App.request(path):publicRead(await previewRead(path),id):App.request,current:()=>active(ctx),changed:async result=>{
-      output.setAttribute('aria-busy',String(result.status==='loading'));recent.disabled=result.status==='loading';past.disabled=result.status==='loading';recent.setAttribute('aria-pressed',String(!older));past.setAttribute('aria-pressed',String(older));title.textContent=older?tr('history.older','Older'):tr('generated.players.recentMatches','Recent matches');controls.replaceChildren();
+    const timeline=mctsMode()&&!isolatedPreview()
+      ? window.DiscoveryArchive.matchWindow(id,App.request,async (path,options)=>publicRead(await (
+        options ? window.DiscoveryApi.mctsRead(route=>App.request(route,options),path) : previewRead(path)
+      ),id)) : null;
+    const loader=window.DiscoveryArchive.createLoader({request:timeline||(mctsMode()?async path=>publicRead(await previewRead(path),id):App.request),current:()=>active(ctx),changed:async result=>{
+      output.setAttribute('aria-busy',String(result.status==='loading'));recent.disabled=result.status==='loading'||(!!timeline&&!older&&pageNumber===1);past.disabled=result.status==='loading'||(!!timeline&&older);recent.setAttribute('aria-pressed',String(!older));past.setAttribute('aria-pressed',String(older));title.textContent=older?tr('history.older','Older'):tr('generated.players.recentMatches','Recent matches');controls.replaceChildren();
       if(result.status==='loading'){loading(output,tr('generated.players.loading','Loading…'),'table');return;}
       if(result.status==='error'){if(mctsMode()&&previewDenied(result.error)){clearPreview(ctx,id,result.error);return;}failure(output,result.error,()=>loader.retry());return;}
       if(result.status!=='ready')return;
-      let rawEntries;try{rawEntries=mctsMode()&&!older?recentRows(result.data,id,await championReferences().catch(()=>null),ctx.mctsIdentity.match_metrics):mcts?window.DiscoveryArchive.mctsHistory(result.data,id):rows(result.data);}catch(error){failure(output,error,()=>loader.retry());return;}if(!active(ctx)||loader.snapshot()!==result)return;let references=null;if(rawEntries.some(row=>!row.champion_name&&positive(row.champion_id))){try{references=await championReferences();}catch{}if(!active(ctx)||loader.snapshot()!==result)return;}const entries=[...new Map(rawEntries.map(row=>[String(row.match_id),references&&!row.champion_name?championIdentity(row,references):row])).values()];output.replaceChildren();
+      let rawEntries;try{
+        if(timeline) {
+          const selected=result.data.entries;
+          const native=selected.filter(row=>!row.historyOrigin);
+          const normalized=recentRows(native,id,await championReferences().catch(()=>null),ctx.mctsIdentity.match_metrics);
+          const byId=new Map(normalized.map(row=>[String(row.match_id),row]));
+          rawEntries=selected.map(row=>row.historyOrigin?row:byId.get(String(row.match_id)));
+        } else rawEntries=mctsMode()&&!older?recentRows(result.data,id,await championReferences().catch(()=>null),ctx.mctsIdentity.match_metrics):mcts?window.DiscoveryArchive.mctsHistory(result.data,id):rows(result.data);}catch(error){failure(output,error,()=>loader.retry());return;}if(!active(ctx)||loader.snapshot()!==result)return;let references=null;if(rawEntries.some(row=>!row.champion_name&&positive(row.champion_id))){try{references=await championReferences();}catch{}if(!active(ctx)||loader.snapshot()!==result)return;}const entries=[...new Map(rawEntries.map(row=>[String(row.match_id),references&&!row.champion_name?championIdentity(row,references):row])).values()];output.replaceChildren();
       if(!entries.length)output.append(paragraph(older?tr('history.noOlderMatches','No older matches found.'):tr('generated.players.noMatchesRecordedYet','No matches recorded yet.')));
       else table(output,[tr('generated.players.match.0335207','Match'),tr('generated.players.flags','Flags'),tr('generated.players.champion','Champion'),tr('generated.players.queue','Queue'),tr('common.playerChampions.killsShort','K'),tr('common.playerChampions.deathsShort','D'),tr('common.playerChampions.assistsShort','A'),'KDA',tr('generated.players.result','Result'),tr('generated.players.time','Time'),tr('generated.players.played','Played')],entries.map(row=>[positive(row.match_id)?link('#'+String(row.match_id),profileMatchPath(row,older&&!mcts)):fmt(row.match_id),profileMatchFlags(row),profileChampionCell(row),profileMatchQueue(row),fmt(row.kills),fmt(row.deaths),fmt(row.assists),profileMatchKda(row),profileMatchResult(row),profileMatchClock(row.duration_seconds),date(row.entry_datetime)]),tr('generated.players.recentMatches','Recent matches'));
       if(entries.length)output.append(profileMatchMobile(entries,older&&!mcts));
       if(!isolatedPreview()&&window.DiscoveryPlayerName?.mountMatchTags)output.querySelectorAll('.players-profile-match-flags').forEach(group=>window.DiscoveryPlayerName.mountMatchTags(group,group._performanceTags));
-      const info=n('span','players-meta',tr('generated.players.page','Page')+' '+pageNumber+' · '+entries.length+' '+tr('generated.players.paginationShown','shown')),nav=n('div','players-profile-match-pager'),prev=button('‹ '+tr('generated.players.previous','Previous'),()=>{if(pageNumber>1){pageNumber--;void load();}}),next=button(tr('generated.players.next','Next')+' ›',()=>{pageNumber++;void load();});prev.disabled=pageNumber===1;next.disabled=rawEntries.length<limit||(mctsMode()&&!older&&pageNumber*limit>=50);nav.append(prev,next);controls.append(info,nav);
+      const info=n('span','players-meta',tr('generated.players.page','Page')+' '+pageNumber+' · '+entries.length+' '+tr('generated.players.paginationShown','shown')),nav=n('div','players-profile-match-pager'),prev=button('‹ '+tr('generated.players.previous','Previous'),()=>{if(pageNumber>1){pageNumber--;void load();}}),next=button(tr('generated.players.next','Next')+' ›',()=>{pageNumber++;void load();});prev.disabled=pageNumber===1;next.disabled=timeline?!result.data.more:rawEntries.length<limit||(mctsMode()&&!older&&pageNumber*limit>=50);nav.append(prev,next);controls.append(info,nav);
     }});
-    const load=()=>{if(!seeded){seeded=true;loader.seed(initialPage,{older:false,page:pageNumber});return;}loader.run(mcts?window.DiscoveryArchive.mctsPlayerMatches(id,limit,(pageNumber-1)*limit):window.DiscoveryArchive.playerMatches(id,older,limit,(pageNumber-1)*limit),{older,page:pageNumber});};void load();return section;
+    const load=()=>{if(!seeded){seeded=true;loader.seed(initialPage,{older:false,page:pageNumber});return;}loader.run(timeline?{older,page:pageNumber,limit}:mcts?window.DiscoveryArchive.mctsPlayerMatches(id,limit,(pageNumber-1)*limit):window.DiscoveryArchive.playerMatches(id,older,limit,(pageNumber-1)*limit),{older,page:pageNumber});};void load();return section;
   }
 
   function playerCharts(path,match) {

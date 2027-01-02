@@ -256,6 +256,79 @@
     return item;
   }
 
+  // The relay supplies at most 50 events. A separate, explicit request walks
+  // the two retained sources before the archive. Keep each cursor independent
+  // so overlap, a failed request or a page of duplicates cannot skip a match.
+  function matchWindow(player, request, live, now = Date.now()) {
+    const owner = id(player), size = 50;
+    const cutoff = Math.floor(now / 86400000) * 86400000 - 30 * 86400000;
+    const byTime = (a, b) => Date.parse(b.entry_datetime) - Date.parse(a.entry_datetime) ||
+      Number(b.match_id) - Number(a.match_id);
+    const seen = new Set(), older = [];
+    let recent;
+    const streams = ['retained', 'stored', 'archive'].map(source => ({ source, offset: 0, buffer: [], end: false }));
+    async function fill(stream, options) {
+      if (stream.end || stream.buffer.length) return;
+      const { source, offset } = stream;
+      const retained = source === 'retained';
+      const url = retained
+        ? playerMatches(owner, false, size, offset) + '&retained=1'
+        : playerMatches(owner, source === 'archive', size, offset);
+      let raw;
+      try { raw = await (retained ? live : request)(url, options); }
+      catch (error) {
+        // An MCTS-only player may never have had a legacy catalog entry.
+        if (source !== 'stored' || error.status !== 404 || error.code !== 'NOT_FOUND') throw error;
+        raw = [];
+      }
+      if (!Array.isArray(raw) || raw.length > size) throw new Error('Invalid stored match page');
+      const rows = retained ? mctsHistory(raw, owner) : raw;
+      const batch = rows.map(row => {
+        if (!positiveMatch(row)) throw new Error('Invalid stored match identity');
+        return retained ? row : { ...row, historyOrigin: source };
+      }).sort(byTime);
+      stream.buffer = batch;
+      stream.offset += raw.length;
+      stream.end = raw.length < size;
+    }
+    function positiveMatch(row) {
+      return row && /^[1-9]\d*$/.test(String(row.match_id)) && Number.isSafeInteger(Number(row.match_id)) &&
+        Number.isFinite(Date.parse(row.entry_datetime));
+    }
+    return async ({ older: past, page, limit }, options) => {
+      if (!recent) {
+        const events = mctsHistory(await live(playerMatches(owner, false, size, 0)), owner);
+        if (!events.every(positiveMatch)) throw new Error('Invalid live match identity');
+        recent = events.filter(row => Date.parse(row.entry_datetime) >= cutoff).sort(byTime);
+        for (const event of recent) seen.add(String(event.match_id));
+        // Retain valid older provider events even when the cold store lacks them.
+        streams.push({ source: 'event', end: true, buffer: events
+          .filter(row => Date.parse(row.entry_datetime) < cutoff).sort(byTime) });
+      }
+      const end = page * limit;
+      if (past) {
+        while (older.length <= end) {
+          options.signal.throwIfAborted();
+          const hot = streams.slice(0, 2);
+          const filled = await Promise.allSettled(hot.map(stream => fill(stream, options)));
+          for (const result of filled) if (result.status === 'rejected') throw result.reason;
+          const active = hot.some(stream => stream.buffer.length) ? hot : streams.slice(2);
+          if (active !== hot) await fill(streams[2], options);
+          const next = active.filter(stream => stream.buffer.length)
+            .sort((a,b) => byTime(a.buffer[0],b.buffer[0]))[0];
+          if (!next) break;
+          const row = next.buffer.shift();
+          const key = String(row.match_id);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          older.push(row);
+        }
+      }
+      const source = past ? older : recent;
+      return { entries: source.slice(end - limit, end), more: source.length > end };
+    };
+  }
+
   function createLoader({ request, current = () => true, changed = () => {} }) {
     let generation = 0, controller, last, state = { status: 'idle', data: null, error: null, meta: null };
     const dispose = () => { generation++; controller?.abort(); last = null; document.removeEventListener('discovery:view-changed', deactivate); };
@@ -293,5 +366,5 @@
       snapshot: () => state,
     };
   }
-  window.DiscoveryArchive = Object.freeze({ playerMatches, playerCharts, match, searchMatch, createLoader, mctsPlayer, mctsPlayerMatches, mctsMatch, mctsProfile, mctsHistory, mctsMatchDetail });
+  window.DiscoveryArchive = Object.freeze({ playerMatches, playerCharts, match, searchMatch, matchWindow, createLoader, mctsPlayer, mctsPlayerMatches, mctsMatch, mctsProfile, mctsHistory, mctsMatchDetail });
 })();
